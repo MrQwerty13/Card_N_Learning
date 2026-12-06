@@ -1,10 +1,12 @@
 import os
 import time
+from contextlib import closing
 
 import click
 from flask import Flask, send_from_directory
 
 from . import db
+from .auth import seed_password_logins
 from .subscription import TRIAL_MS
 
 
@@ -23,6 +25,8 @@ def create_app(config=None):
         app.config.update(config)
 
     db.init_app(app)
+    with closing(db.connect(app)) as conn:  # временные парольные логины (misha/admin)
+        seed_password_logins(conn)
 
     from .api import bp
     app.register_blueprint(bp)

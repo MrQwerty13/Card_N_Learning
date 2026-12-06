@@ -1,6 +1,6 @@
 from flask import Blueprint, current_app, jsonify, request, session
 
-from .auth import current_user, find_or_create_user, login_required, pro_required
+from .auth import current_user, find_or_create_user, login_required, pro_required, verify_password
 from .db import get_db
 from .subscription import PRO_MODES, VALID_MODES, now_ms, user_status
 
@@ -42,6 +42,29 @@ def dev_login():
 def logout():
     session.clear()
     return "", 204
+
+
+@bp.post("/auth/login")
+def password_login():
+    """ВРЕМЕННЫЙ вход по логину+паролю до OAuth (tasks/05). Как и dev-вход — только при DEV_LOGIN."""
+    if not current_app.config["DEV_LOGIN"]:
+        return err("вход по паролю отключён", 404)
+    data = body()
+    login = str(data.get("login", "")).strip().lower()
+    password = str(data.get("password", ""))
+    if not (1 <= len(login) <= 80) or not password:
+        return err("логин и пароль обязательны")
+    row = get_db().execute(
+        "SELECT password_hash FROM password_logins WHERE login = ?", (login,)).fetchone()
+    if row is None or not verify_password(password, row["password_hash"]):
+        return err("неверный логин или пароль", 401)
+    # Тот же путь, что у dev-входа: аккаунт создаётся при первом входе,
+    # триал выдаётся один раз на «устройство» pwd:<логин>.
+    user = find_or_create_user(get_db(), "password", login, login, device_id=f"pwd:{login}")
+    session.clear()
+    session["uid"] = user["id"]
+    session.permanent = True
+    return jsonify(status="ok")
 
 
 @bp.get("/me")

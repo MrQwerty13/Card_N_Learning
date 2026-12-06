@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS idx_results_mode ON results(mode);
 CREATE INDEX IF NOT EXISTS idx_cards_folder ON cards(folder_id);
+-- ВРЕМЕННЫЕ аккаунты с паролем до OAuth (tasks/05). Пароль — только хеш.
+CREATE TABLE IF NOT EXISTS password_logins (
+    login         TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL              -- pbkdf2: pbkdf2$<salt>$<hex>
+);
 """
 
 
