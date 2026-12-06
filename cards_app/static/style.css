@@ -1,0 +1,61 @@
+:root {
+  --bg: #f5f5f7; --card: #ffffff; --text: #1d1d1f; --muted: #6e6e73;
+  --line: #e0e0e5; --accent: #0a84ff; --good: #30d158; --bad: #ff453a;
+  --radius: 20px;
+}
+[data-theme="dark"] {
+  --bg: #101012; --card: #1c1c1e; --text: #f5f5f7; --muted: #98989f; --line: #2c2c2e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+#app { max-width: 720px; margin: 0 auto; padding: 16px; }
+.panel { background: var(--card); border-radius: var(--radius); padding: 20px; margin-bottom: 14px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.between { justify-content: space-between; }
+.muted { color: var(--muted); font-size: 14px; }
+h1, h2, h3 { margin: 0 0 12px; }
+input, textarea, select {
+  width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); font: inherit;
+}
+button {
+  padding: 10px 16px; border: 0; border-radius: 12px; cursor: pointer; font: inherit;
+  background: var(--accent); color: #fff;
+}
+button.ghost { background: var(--bg); color: var(--text); }
+button.danger { background: transparent; color: var(--bad); padding: 4px 8px; }
+button:disabled { opacity: .5; cursor: default; }
+.badge { font-size: 12px; padding: 3px 8px; border-radius: 99px; background: var(--bg); color: var(--muted); }
+.badge.trial, .badge.pro { background: var(--accent); color: #fff; }
+.modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
+.modes.pro { grid-template-columns: repeat(3, 1fr); }
+.modes button { background: var(--bg); color: var(--text); }
+.list-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.list-item:last-child { border-bottom: 0; }
+.list-item.click { cursor: pointer; }
+.progress { height: 6px; background: var(--bg); border-radius: 99px; margin: 10px 0 20px; overflow: hidden; }
+.progress > div { height: 100%; background: var(--accent); transition: width .2s; }
+.timer { height: 6px; background: var(--bg); border-radius: 99px; margin: 10px 0 20px; overflow: hidden; }
+.timer > div { height: 100%; background: var(--accent); } /* ширину ведёт rAF, без CSS-transition */
+.timer.low > div { background: var(--bad); }
+.q { text-align: center; font-size: 28px; margin: 24px 0; }
+.opts { display: grid; gap: 8px; }
+.opt { background: var(--bg); color: var(--text); text-align: left; padding: 14px; }
+.opt.good { background: var(--good); color: #fff; }
+.opt.bad { background: var(--bad); color: #fff; }
+.flip { min-height: 180px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 28px; cursor: pointer; }
+.stat { font-size: 18px; margin: 6px 0; }
+.tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.tabs button { background: var(--bg); color: var(--text); }
+.tabs button.on { background: var(--accent); color: #fff; }
+table { width: 100%; border-collapse: collapse; }
+td, th { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
+#toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(100px);
+  background: #000c; color: #fff; padding: 12px 18px; border-radius: 14px;
+  transition: transform .25s; max-width: 90%; z-index: 10;
+}
+#toast.show { transform: translateX(-50%) translateY(0); }

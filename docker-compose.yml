@@ -1,0 +1,10 @@
+services:
+  cards:
+    build: .
+    ports: ["8080:8080"]
+    volumes: ["./data:/data"]
+    environment:
+      SECRET_KEY: "поменяй-на-длинную-случайную-строку"
+      DEV_LOGIN: "1"        # в проде убрать, когда будет OAuth
+      # COOKIE_SECURE: "1"  # включить за HTTPS
+    restart: unless-stopped
