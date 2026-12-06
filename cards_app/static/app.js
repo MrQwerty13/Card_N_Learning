@@ -84,6 +84,17 @@ function header(title) {
 }
 
 function loginScreen() {
+  // Временный вход по логину+паролю (до OAuth — tasks/05).
+  const login = h("input", { placeholder: "Логин", maxlength: 80, autocomplete: "username" });
+  const pass = h("input", { type: "password", placeholder: "Пароль", autocomplete: "current-password" });
+  const goPwd = async () => {
+    try {
+      await api("POST", "/api/auth/login", { login: login.value, password: pass.value });
+      await start();
+    } catch (e) { toast(e.message); }
+  };
+  pass.addEventListener("keydown", (e) => e.key === "Enter" && goPwd());
+
   const name = h("input", { placeholder: "Твоё имя", maxlength: 40 });
   const go = async () => {
     try {
@@ -92,10 +103,14 @@ function loginScreen() {
     } catch (e) { toast(e.message); }
   };
   name.addEventListener("keydown", (e) => e.key === "Enter" && go());
+
   mount(h("div", { class: "panel" },
     h("h1", {}, "🃏 Карточки"),
-    h("p", { class: "muted" }, "Dev-вход (заглушка). Вход через Яндекс / VK ID — tasks/05."),
-    name, h("div", { style: "height:10px" }), h("button", { onclick: go }, "Войти")));
+    h("p", { class: "muted" }, "Вход по паролю — временный, до Яндекс / VK ID (tasks/05)."),
+    login, h("div", { style: "height:8px" }), pass, h("div", { style: "height:10px" }),
+    h("button", { onclick: goPwd }, "Войти"),
+    h("p", { class: "muted", style: "margin-top:18px" }, "Dev-вход без пароля:"),
+    name, h("div", { style: "height:8px" }), h("button", { class: "ghost", onclick: go }, "Dev-войти")));
 }
 
 async function home() {

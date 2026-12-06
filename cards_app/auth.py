@@ -1,9 +1,47 @@
 from functools import wraps
 
+import hashlib
+import hmac
+import secrets
+
 from flask import jsonify, session
 
 from .db import get_db
 from .subscription import TRIAL_MS, now_ms, user_status
+
+# ---------- временный вход по паролю (до OAuth, tasks/05) ----------
+
+_PBKDF2_ITERATIONS = 100_000
+
+# Кого подсадить в БД при каждом старте приложения (идемпотентно).
+SEED_PASSWORD_LOGINS = [("misha", "admin")]
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), _PBKDF2_ITERATIONS)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, salt, want = stored.split("$")
+        if algo != "pbkdf2":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), _PBKDF2_ITERATIONS)
+        return hmac.compare_digest(dk.hex(), want)
+    except (ValueError, TypeError):
+        return False
+
+
+def seed_password_logins(conn):
+    """Добавляет временные логины в БД (пароль в БД — только хешем)."""
+    for login, password in SEED_PASSWORD_LOGINS:
+        if conn.execute("SELECT 1 FROM password_logins WHERE login = ?", (login,)).fetchone():
+            continue
+        conn.execute("INSERT INTO password_logins(login, password_hash) VALUES(?, ?)",
+                     (login, hash_password(password)))
+    conn.commit()
 
 
 def current_user():

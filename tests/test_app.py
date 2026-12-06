@@ -105,6 +105,49 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(post(1499).status_code, 400)  # на 1 мс быстрее — отбраковка
         self.assertTrue(post(1500).get_json()["ranked"])
 
+    def test_password_login_seeded_account(self):
+        c = self.app.test_client()
+        r = c.post("/api/auth/login", json={"login": "misha", "password": "admin"})
+        self.assertEqual(r.status_code, 200)
+        me = c.get("/api/me").get_json()
+        self.assertEqual(me["name"], "misha")
+        self.assertEqual(me["status"], "trial")  # первый вход = новый аккаунт → триал
+
+    def test_password_login_case_and_relogin(self):
+        c = self.app.test_client()
+        self.assertEqual(
+            c.post("/api/auth/login", json={"login": "MISHA", "password": "admin"}).status_code, 200)
+        id1 = c.get("/api/me").get_json()["id"]
+        c2 = self.app.test_client()
+        self.assertEqual(
+            c2.post("/api/auth/login", json={"login": "misha", "password": "admin"}).status_code, 200)
+        self.assertEqual(c2.get("/api/me").get_json()["id"], id1)  # тот же аккаунт
+
+    def test_password_login_rejects_bad(self):
+        c = self.app.test_client()
+        self.assertEqual(
+            c.post("/api/auth/login", json={"login": "misha", "password": "wrong"}).status_code, 401)
+        self.assertEqual(
+            c.post("/api/auth/login", json={"login": "nobody", "password": "admin"}).status_code, 401)
+        self.assertEqual(
+            c.post("/api/auth/login", json={"login": "", "password": ""}).status_code, 400)
+
+    def test_password_stored_as_hash(self):
+        conn = connect(self.app)
+        row = conn.execute("SELECT password_hash FROM password_logins WHERE login = 'misha'").fetchone()
+        conn.close()
+        self.assertTrue(row["password_hash"].startswith("pbkdf2$"))
+        self.assertNotIn("admin", row["password_hash"])  # в БД нет открытого пароля
+
+    def test_password_login_disabled_without_dev_login(self):
+        app = create_app({"DB_PATH": os.path.join(self.dir.name, "p.db"),
+                          "DEV_LOGIN": False, "TESTING": True})
+        c = app.test_client()
+        self.assertEqual(
+            c.post("/api/auth/login", json={"login": "misha", "password": "admin"}).status_code, 404)
+        self.assertEqual(
+            c.post("/api/auth/dev", json={"name": "x", "deviceId": "d"}).status_code, 404)
+
     def test_leaderboard_best_per_user(self):
         c = self.login("anna", "d1")
         fid = self.make_folder_with_cards(c)
