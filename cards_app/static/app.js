@@ -113,12 +113,25 @@ function loginScreen() {
     name, h("div", { style: "height:8px" }), h("button", { class: "ghost", onclick: go }, "Dev-войти")));
 }
 
+// Языки озвучки для формы папки; "" = «Без озвучки» (диктант в такую папку не пускаем).
+const VOICE_LANGS = [
+  ["", "Без озвучки"], ["ru-RU", "Русский"], ["en-US", "Английский (US)"],
+  ["en-GB", "Английский (UK)"], ["de-DE", "Немецкий"], ["fr-FR", "Французский"],
+  ["es-ES", "Испанский"], ["it-IT", "Итальянский"], ["uk-UA", "Украинский"],
+  ["pt-BR", "Португальский"], ["zh-CN", "Китайский"], ["ja-JP", "Японский"],
+];
+const langSelect = (val) => h("select", {},
+  VOICE_LANGS.map(([v, l]) => h("option", { value: v, ...(v === val ? { selected: "" } : {}) }, l)));
+
 async function home() {
   const folders = await api("GET", "/api/folders");
   const name = h("input", { placeholder: "Новая папка", maxlength: 80 });
+  const langF = langSelect(""), langB = langSelect("");
   const add = async () => {
     if (!name.value.trim()) return;
-    try { await api("POST", "/api/folders", { name: name.value }); home(); } catch (e) { toast(e.message); }
+    try { await api("POST", "/api/folders",
+      { name: name.value, langFront: langF.value, langBack: langB.value }); home(); }
+    catch (e) { toast(e.message); }
   };
   name.addEventListener("keydown", (e) => e.key === "Enter" && add());
   mount(h("div", {},
@@ -126,18 +139,24 @@ async function home() {
     h("div", { class: "panel" },
       h("h3", {}, "Папки"),
       folders.length === 0 && h("p", { class: "muted" }, "Пока пусто — создай первую папку."),
-      folders.map((f) => h("div", { class: "list-item click", onclick: () => openFolder(f.id, f.name) },
+      folders.map((f) => h("div", { class: "list-item click",
+        onclick: () => openFolder({ id: f.id, title: f.name, langFront: f.langFront, langBack: f.langBack }) },
         h("span", {}, f.name), h("span", { class: "muted" }, f.count + " карт."))),
-      h("div", { class: "row", style: "margin-top:12px" }, h("div", { style: "flex:1" }, name), h("button", { onclick: add }, "Создать")))));
+      h("div", { class: "row", style: "margin-top:12px" }, h("div", { style: "flex:1" }, name), h("button", { onclick: add }, "Создать")),
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { style: "flex:1" }, h("div", { class: "muted" }, "Язык вопроса"), langF),
+        h("div", { style: "flex:1" }, h("div", { class: "muted" }, "Язык ответа"), langB)))));
 }
 
-async function openFolder(id, title) {
+// folder: { id, title, langFront, langBack } — языки нужны Диктанту на клиенте,
+// поэтому тащим их из списка папок и раздаём всем режимам.
+async function openFolder(folder) {
+  const { id, title } = folder;
   const cards = await api("GET", `/api/folders/${id}/cards`);
-  const folder = { id, title };
   const front = h("input", { placeholder: "Слово" });
   const back = h("input", { placeholder: "Перевод" });
   const add = async () => {
-    try { await api("POST", `/api/folders/${id}/cards`, { front: front.value, back: back.value }); openFolder(id, title); }
+    try { await api("POST", `/api/folders/${id}/cards`, { front: front.value, back: back.value }); openFolder(folder); }
     catch (e) { toast(e.message); }
   };
   const pro = (label, fn) => h("button", {
@@ -160,13 +179,13 @@ async function openFolder(id, title) {
       h("h3", {}, `Карточки (${cards.length})`),
       cards.map((c) => h("div", { class: "list-item" },
         h("span", {}, (c.learned ? "✅ " : "") + c.front + " — " + c.back),
-        h("button", { class: "danger", onclick: async () => { await api("DELETE", `/api/cards/${c.id}`); openFolder(id, title); } }, "✕"))),
+        h("button", { class: "danger", onclick: async () => { await api("DELETE", `/api/cards/${c.id}`); openFolder(folder); } }, "✕"))),
       h("div", { class: "row", style: "margin-top:12px" },
         h("div", { style: "flex:1" }, front), h("div", { style: "flex:1" }, back), h("button", { onclick: add }, "Добавить"))),
     h("div", { class: "panel" },
       h("h3", {}, "Массовый импорт ⭐"), importBox, h("div", { style: "height:8px" }),
       h("button", { class: "ghost", onclick: async () => {
-        try { const r = await api("POST", `/api/folders/${id}/import`, { text: importBox.value }); toast(`Добавлено: ${r.imported}`); openFolder(id, title); }
+        try { const r = await api("POST", `/api/folders/${id}/import`, { text: importBox.value }); toast(`Добавлено: ${r.imported}`); openFolder(folder); }
         catch (e) { e.code === "pro_required" ? needPro("Массовый импорт") : toast(e.message); }
       } }, "Импортировать")),
     h("button", { class: "danger", onclick: async () => {
@@ -191,7 +210,7 @@ function study(folder, cards) {
         h("div", { class: "muted" }, `${i + 1} / ${cards.length}`),
         h("div", { class: "flip", onclick: () => { shown = !shown; draw(); } }, shown ? c.back : c.front),
         h("div", { class: "row between" },
-          h("button", { class: "ghost", onclick: () => openFolder(folder.id, folder.title) }, "← Выйти"),
+          h("button", { class: "ghost", onclick: () => openFolder(folder) }, "← Выйти"),
           h("div", { class: "row" },
             h("button", { class: "ghost", onclick: () => { i = (i - 1 + cards.length) % cards.length; shown = false; draw(); } }, "←"),
             h("button", { onclick: () => { i = (i + 1) % cards.length; shown = false; draw(); } }, "→"))))));
@@ -334,7 +353,7 @@ async function summary(mode, folder, pool, t, total) {
       t.wrong.length > 0 && h("button", { onclick: () => mode === "sprint"
         ? runSprint(folder, t.wrong)
         : runTest(folder, pool, t.wrong) }, `Повторить ошибки (${t.wrong.length})`),
-      h("button", { class: "ghost", onclick: () => openFolder(folder.id, folder.title) }, "К папке"))));
+      h("button", { class: "ghost", onclick: () => openFolder(folder) }, "К папке"))));
 }
 
 // ---------- leaderboard ----------
