@@ -8,14 +8,21 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/sqlite"
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/translate"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
 )
 
 // newTestRouter builds a real router over a temporary SQLite database.
 func newTestRouter(t *testing.T) *http.ServeMux {
+	t.Helper()
+	return newTestRouterWithProvider(t, translate.ProviderFake)
+}
+
+func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 	t.Helper()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -32,10 +39,15 @@ func newTestRouter(t *testing.T) *http.ServeMux {
 	}
 	decks := sqlite.NewDeckRepo(db)
 	cards := sqlite.NewCardRepo(db)
+	translator, name, err := translate.New(provider, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return New(Deps{
-		Decks: usecase.NewDeckService(decks, cards, clock),
-		Cards: usecase.NewCardService(decks, cards, clock),
-		Clock: clock,
+		Decks:     usecase.NewDeckService(decks, cards, clock),
+		Cards:     usecase.NewCardService(decks, cards, clock),
+		Translate: usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second),
+		Clock:     clock,
 	})
 }
 
@@ -287,5 +299,61 @@ func TestDeckListCountersAndCardsFlow(t *testing.T) {
 	// new cards are due immediately → due_count == 2
 	if list.Decks[0].DueCount != 2 {
 		t.Errorf("due_count = %d, want 2", list.Decks[0].DueCount)
+	}
+}
+
+func TestTranslateEndpoint(t *testing.T) {
+	mux := newTestRouter(t)
+
+	rec := doJSON(t, mux, http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Text     string `json:"text"`
+		Provider string `json:"provider"`
+		Cached   bool   `json:"cached"`
+	}
+	decodeBody(t, rec, &resp)
+	if resp.Text != "cat [en→ru]" || resp.Cached {
+		t.Errorf("resp = %+v", resp)
+	}
+
+	// second call is served from the persistent cache
+	rec = doJSON(t, mux, http.MethodGet, "/api/translate?q=CAT&from=en&to=ru", nil)
+	decodeBody(t, rec, &resp)
+	if !resp.Cached || resp.Provider != "cache" {
+		t.Errorf("second call = %+v", resp)
+	}
+}
+
+func TestTranslateEndpointValidation(t *testing.T) {
+	mux := newTestRouter(t)
+
+	cases := []string{
+		"?q=&from=en&to=ru",
+		"?q=cat&from=en&to=en",
+		"?q=cat&from=xx&to=ru",
+		"?q=cat&from=en",
+	}
+	for i, qs := range cases {
+		rec := doJSON(t, mux, http.MethodGet, "/api/translate"+qs, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("case %d (%s): status = %d, body = %s", i, qs, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestTranslateEndpointUnavailable(t *testing.T) {
+	mux := newTestRouterWithProvider(t, translate.ProviderNone)
+
+	rec := doJSON(t, mux, http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var e apiError
+	decodeBody(t, rec, &e)
+	if e.Error.Code != codeUnavailable || e.Error.Message == "" {
+		t.Errorf("error = %+v", e)
 	}
 }

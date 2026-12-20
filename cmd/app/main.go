@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/httpapi"
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/sqlite"
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/translate"
 	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/config"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
@@ -54,10 +55,17 @@ func run(logger *slog.Logger) error {
 
 	decks := sqlite.NewDeckRepo(db)
 	cards := sqlite.NewCardRepo(db)
+	cache := sqlite.NewCacheRepo(db)
+
+	translator, providerName, err := translate.New(cfg.TranslateProvider, nil)
+	if err != nil {
+		return err
+	}
 	mux := httpapi.New(httpapi.Deps{
-		Decks: usecase.NewDeckService(decks, cards, clock),
-		Cards: usecase.NewCardService(decks, cards, clock),
-		Clock: clock,
+		Decks:     usecase.NewDeckService(decks, cards, clock),
+		Cards:     usecase.NewCardService(decks, cards, clock),
+		Translate: usecase.NewTranslateService(cache, translator, providerName, clock, 0),
+		Clock:     clock,
 	})
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))
 

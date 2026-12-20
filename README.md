@@ -56,6 +56,13 @@ curl -X POST localhost:8080/api/decks/1/cards \
 # карточки стопки + поиск по слову/переводу
 curl "localhost:8080/api/decks/1/cards?q=tic"
 
+# перевод (кэш проверяется первым)
+curl "localhost:8080/api/translate?q=hello&from=en&to=ru"
+# → {"text":"привет","provider":"mymemory","cached":false}
+# повторно → {"text":"привет","provider":"cache","cached":true}
+# при недоступном переводе → 503 {"error":{"code":"unavailable",...}}
+# и пользователь вводит перевод вручную
+
 # переименовать / удалить стопку
 curl -X PATCH localhost:8080/api/decks/1 -d '{"title":"Поездки"}'
 curl -X DELETE localhost:8080/api/decks/1

@@ -12,20 +12,25 @@ import (
 // Deps are the dependencies of the HTTP layer. Handlers talk only to
 // usecases — never to repositories directly.
 type Deps struct {
-	Decks *usecase.DeckService
-	Cards *usecase.CardService
-	Clock port.Clock
+	Decks     *usecase.DeckService
+	Cards     *usecase.CardService
+	Translate *usecase.TranslateService
+	Clock     port.Clock
 }
 
 type api struct {
-	decks *usecase.DeckService
-	cards *usecase.CardService
-	clock port.Clock
+	decks     *usecase.DeckService
+	cards     *usecase.CardService
+	translate *usecase.TranslateService
+	clock     port.Clock
 }
 
 // New builds the HTTP router with all API routes registered.
 func New(deps Deps) *http.ServeMux {
-	a := &api{decks: deps.Decks, cards: deps.Cards, clock: deps.Clock}
+	a := &api{
+		decks: deps.Decks, cards: deps.Cards,
+		translate: deps.Translate, clock: deps.Clock,
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +46,8 @@ func New(deps Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/decks/{id}/cards", a.createCard)
 	mux.HandleFunc("PATCH /api/cards/{id}", a.updateCard)
 	mux.HandleFunc("DELETE /api/cards/{id}", a.deleteCard)
+
+	mux.HandleFunc("GET /api/translate", a.handleTranslate)
 
 	return mux
 }

@@ -7,4 +7,7 @@ var (
 	ErrNotFound   = errors.New("not found")
 	ErrDuplicate  = errors.New("duplicate")
 	ErrValidation = errors.New("validation error")
+	// ErrUnavailable means an external service (e.g. the translation
+	// provider) could not be reached; the UI falls back to manual input.
+	ErrUnavailable = errors.New("service unavailable")
 )

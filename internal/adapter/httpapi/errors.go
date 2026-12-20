@@ -21,10 +21,11 @@ type errorBody struct {
 }
 
 const (
-	codeValidation = "validation"
-	codeNotFound   = "not_found"
-	codeDuplicate  = "duplicate"
-	codeInternal   = "internal"
+	codeValidation  = "validation"
+	codeNotFound    = "not_found"
+	codeDuplicate   = "duplicate"
+	codeUnavailable = "unavailable"
+	codeInternal    = "internal"
 )
 
 // writeError maps a domain error onto the unified JSON envelope.
@@ -36,6 +37,8 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, apiError{errorBody{codeNotFound, "not found"}})
 	case errors.Is(err, domain.ErrDuplicate):
 		writeJSON(w, http.StatusConflict, apiError{errorBody{codeDuplicate, humanMessage(err, domain.ErrDuplicate)}})
+	case errors.Is(err, domain.ErrUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, apiError{errorBody{codeUnavailable, humanMessage(err, domain.ErrUnavailable)}})
 	default:
 		// Unexpected errors are logged without user content (card text, titles).
 		slog.Error("internal error", "error", err)
