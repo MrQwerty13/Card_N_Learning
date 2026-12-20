@@ -179,7 +179,12 @@ function deckCard(d) {
     stats,
     h("div", { class: "actions" },
       h("a", { class: "btn btn-sm", href: `#/decks/${d.id}`, text: "Открыть" }),
-      h("a", { class: "btn btn-sm btn-primary", href: `#/study?deck=${d.id}`, text: "Повторить" }),
+      d.card_count > 0
+        ? h("a", { class: "btn btn-sm btn-primary", href: `#/study?deck=${d.id}`, text: "Повторить" })
+        : h("button", {
+          class: "btn btn-sm btn-primary", text: "Повторить", disabled: "",
+          title: "В стопке пока нет карточек",
+        }),
       h("button", { class: "btn btn-sm", text: "Переименовать", onclick: () => renameDeck(d) }),
       h("button", {
         class: "btn btn-sm btn-danger", text: "Удалить",
@@ -228,7 +233,12 @@ async function viewDeck(root, id) {
         deck.due_count > 0 ? h("span", { class: "badge due", text: `${deck.due_count} к повторению` }) : null)),
     h("div", { class: "row" },
       h("button", { class: "btn", text: "Переименовать", onclick: () => renameDeck(deck) }),
-      h("a", { class: "btn btn-primary", href: `#/study?deck=${deck.id}`, text: "Начать повторение" })));
+      deck.card_count > 0
+        ? h("a", { class: "btn btn-primary", href: `#/study?deck=${deck.id}`, text: "Начать повторение" })
+        : h("button", {
+          class: "btn btn-primary", text: "Начать повторение", disabled: "",
+          title: "В стопке пока нет карточек",
+        })));
   root.append(head);
 
   root.append(addCardPanel(deck));
@@ -458,15 +468,18 @@ async function viewStudy(root, params) {
   let session = null;
 
   const presetDeck = params.get("deck") ? Number(params.get("deck")) : 0;
-  const rDue = radio("scope", "due", "К повторению", !presetDeck);
+  const hasPreset = !!presetDeck && decks.some((d) => d.id === presetDeck);
+
+  const rDue = radio("scope", "due", "К повторению", !hasPreset);
   const rAll = radio("scope", "all", "Все карточки", false);
-  const rDeck = radio("scope", "deck", "Одна стопка", !!presetDeck);
+  const rDeck = radio("scope", "deck", "Одна стопка", hasPreset);
+  if (!decks.length) rDeck.node.hidden = true; // без стопок выбор бессмыслен
 
   const deckSel = h("select", {},
     ...decks.map((d) => h("option", { value: String(d.id), text: d.title })));
-  if (presetDeck && decks.some((d) => d.id === presetDeck)) deckSel.value = String(presetDeck);
-  deckSel.disabled = !presetDeck;
-  if (!decks.length) deckSel.append(h("option", { value: "", text: "Нет стопок" }));
+  if (hasPreset) deckSel.value = String(presetDeck);
+  const deckRow = h("div", { class: "row", style: "margin-top:10px" },
+    h("span", { class: "muted", text: "Стопка:" }), deckSel);
 
   const limitSel = h("select", {},
     h("option", { value: "0", text: "Без лимита" }),
@@ -474,7 +487,7 @@ async function viewStudy(root, params) {
     h("option", { value: "20", text: "20 карточек" }));
 
   const shuffle = h("input", { type: "checkbox" });
-  shuffle.checked = !!presetDeck; // scope=due by default → no shuffle (server default)
+  const shuffleHint = h("span", { class: "muted" });
 
   const mCards = radio("mode", "cards", "Карточки", true);
   const mChoice = radio("mode", "choice", "Выбор ответа", false);
@@ -482,14 +495,50 @@ async function viewStudy(root, params) {
   const dFwd = radio("direction", "forward", "Слово → перевод", true);
   const dRev = radio("direction", "reverse", "Перевод → слово", false);
 
-  for (const r of [rDue, rAll, rDeck]) {
-    r.input.addEventListener("change", () => {
-      deckSel.disabled = !rDeck.input.checked;
-      shuffle.checked = !rDue.input.checked;
-    });
+  const choiceHint = h("div", { class: "hint-box", hidden: "" });
+  const statusMsg = h("div", { class: "error-box", hidden: "" });
+  const startBtn = h("button", { class: "btn btn-primary btn-lg", text: "Начать" });
+
+  function scopeOf() {
+    return rDeck.input.checked ? "deck" : rAll.input.checked ? "all" : "due";
+  }
+  function modeOf() {
+    return mChoice.input.checked ? "choice" : mTyping.input.checked ? "typing" : "cards";
+  }
+  // Сколько карточек будет доступно при текущих настройках (по счётчикам стопок).
+  function availableCount() {
+    const scope = scopeOf();
+    if (scope === "deck") {
+      const d = decks.find((x) => x.id === Number(deckSel.value));
+      return d ? d.card_count : 0;
+    }
+    return decks.reduce((sum, d) => sum + (scope === "due" ? d.due_count : d.card_count), 0);
   }
 
-  const startBtn = h("button", { class: "btn btn-primary btn-lg", text: "Начать" });
+  // Логика связанных контролов: выбор стопки, режим, подсказки, доступность старта.
+  function updateLogic() {
+    const scope = scopeOf();
+    const mode = modeOf();
+    deckRow.hidden = scope !== "deck";
+    shuffle.checked = scope === "deck" || scope === "all";
+    shuffleHint.textContent = scope === "due"
+      ? "без перемешивания — сначала самые просроченные"
+      : "";
+    const n = availableCount();
+    if (mode === "choice" && n < 4) {
+      choiceHint.hidden = false;
+      choiceHint.textContent =
+        `Режим «Выбор ответа» нужен минимум в 4 карточки, а доступно: ${n}. Выберите другой режим или добавьте карточки.`;
+      startBtn.disabled = true;
+    } else {
+      choiceHint.hidden = true;
+      startBtn.disabled = false;
+    }
+  }
+
+  for (const r of [rDue, rAll, rDeck]) r.input.addEventListener("change", updateLogic);
+  deckSel.addEventListener("change", updateLogic);
+  for (const m of [mCards, mChoice, mTyping]) m.input.addEventListener("change", updateLogic);
 
   const setupPanel = h("div", { class: "study-setup" },
     h("h1", { text: "Повторение" }),
@@ -497,38 +546,46 @@ async function viewStudy(root, params) {
     h("div", { class: "panel" },
       h("fieldset", {}, h("legend", { text: "Что повторять" }),
         h("div", { class: "radio-row" }, rDue.node, rAll.node, rDeck.node),
-        h("div", { class: "row", style: "margin-top:10px" },
-          h("span", { class: "muted", text: "Стопка:" }), deckSel)),
+        deckRow),
       h("fieldset", {}, h("legend", { text: "Режим" }),
-        h("div", { class: "radio-row" }, mCards.node, mChoice.node, mTyping.node)),
+        h("div", { class: "radio-row" }, mCards.node, mChoice.node, mTyping.node),
+        choiceHint),
       h("fieldset", {}, h("legend", { text: "Направление" }),
         h("div", { class: "radio-row" }, dFwd.node, dRev.node)),
       h("fieldset", {}, h("legend", { text: "Параметры" }),
         h("div", { class: "row" },
           h("label", { class: "check" }, limitSel, " лимит"),
-          h("label", { class: "check" }, shuffle, " перемешать"))),
-      h("div", { class: "row" }, startBtn)));
+          h("label", { class: "check" }, shuffle, " перемешать"),
+          shuffleHint)),
+      h("div", { class: "row" }, startBtn),
+      statusMsg));
 
   const sessionRoot = h("div", {});
   const sessionPanel = h("div", { class: "study-session", hidden: "" }, sessionRoot);
 
   root.append(setupPanel, sessionPanel);
+  updateLogic();
 
   function currentOpts() {
-    const scope = rDeck.input.checked ? "deck" : rAll.input.checked ? "all" : "due";
     return {
-      scope,
+      scope: scopeOf(),
       deckID: Number(deckSel.value) || 0,
-      mode: mChoice.input.checked ? "choice" : mTyping.input.checked ? "typing" : "cards",
+      mode: modeOf(),
       direction: dRev.input.checked ? "reverse" : "forward",
       limit: Number(limitSel.value) || 0,
       shuffle: shuffle.checked,
     };
   }
 
+  function showStatus(msg) {
+    statusMsg.textContent = msg;
+    statusMsg.hidden = false;
+  }
+
   async function start() {
+    statusMsg.hidden = true;
     const o = currentOpts();
-    if (o.scope === "deck" && !o.deckID) { toast("Выберите стопку", true); return; }
+    if (o.scope === "deck" && !o.deckID) { showStatus("Выберите стопку"); return; }
     const qs = new URLSearchParams({
       scope: o.scope, mode: o.mode, direction: o.direction,
       shuffle: String(o.shuffle),
@@ -540,7 +597,7 @@ async function viewStudy(root, params) {
     try {
       const data = await api("/api/study/queue?" + qs);
       if (!data.cards.length) {
-        toast("Нет карточек для повторения");
+        showStatus("Нет карточек для повторения при этих настройках.");
         return;
       }
       session = {
@@ -553,9 +610,9 @@ async function viewStudy(root, params) {
       sessionPanel.hidden = false;
       renderCard();
     } catch (e) {
-      toast(e.message, true);
+      showStatus(e.message);
     } finally {
-      startBtn.disabled = false;
+      updateLogic();
     }
   }
   startBtn.addEventListener("click", start);
