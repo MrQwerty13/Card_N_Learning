@@ -1,0 +1,291 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/sqlite"
+	"github.com/MrQwerty13/Card_N_Learning/internal/port"
+	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
+)
+
+// newTestRouter builds a real router over a temporary SQLite database.
+func newTestRouter(t *testing.T) *http.ServeMux {
+	t.Helper()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	clock := port.SystemClock{}
+	if err := sqlite.NewUserRepo(db).EnsureLocalUser(ctx, 1, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	decks := sqlite.NewDeckRepo(db)
+	cards := sqlite.NewCardRepo(db)
+	return New(Deps{
+		Decks: usecase.NewDeckService(decks, cards, clock),
+		Cards: usecase.NewCardService(decks, cards, clock),
+		Clock: clock,
+	})
+}
+
+func doJSON(t *testing.T, mux *http.ServeMux, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdr = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, rdr)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeBody(t *testing.T, rec *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+}
+
+func TestDeckEndpoints(t *testing.T) {
+	mux := newTestRouter(t)
+
+	// create
+	rec := doJSON(t, mux, http.MethodPost, "/api/decks",
+		createDeckReq{Title: "Тест", Language: "en"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var deck deckJSON
+	decodeBody(t, rec, &deck)
+	if deck.ID == 0 || deck.Title != "Тест" || deck.Language != "en" {
+		t.Errorf("deck = %+v", deck)
+	}
+
+	// list
+	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	var list struct {
+		Decks []deckJSON `json:"decks"`
+	}
+	decodeBody(t, rec, &list)
+	if len(list.Decks) != 1 || list.Decks[0].CardCount != 0 {
+		t.Errorf("list = %+v", list)
+	}
+
+	// rename
+	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "Новое"})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("rename status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	// rename validation error
+	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "  "})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("rename empty status = %d", rec.Code)
+	}
+	var e apiError
+	decodeBody(t, rec, &e)
+	if e.Error.Code != codeValidation {
+		t.Errorf("error code = %q", e.Error.Code)
+	}
+
+	// 404
+	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/999", renameDeckReq{Title: "X"})
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing deck status = %d", rec.Code)
+	}
+
+	// invalid id
+	rec = doJSON(t, mux, http.MethodDelete, "/api/decks/abc", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad id status = %d", rec.Code)
+	}
+
+	// delete
+	rec = doJSON(t, mux, http.MethodDelete, "/api/decks/1", nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body)
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	decodeBody(t, rec, &list)
+	if len(list.Decks) != 0 {
+		t.Errorf("decks after delete = %+v", list)
+	}
+}
+
+func body(rec *httptest.ResponseRecorder) string { return rec.Body.String() }
+
+func TestCreateDeckValidation(t *testing.T) {
+	mux := newTestRouter(t)
+
+	cases := []createDeckReq{
+		{Title: "", Language: "en"},
+		{Title: "ok", Language: "es"},
+		{Title: "ok", Language: ""},
+	}
+	for i, c := range cases {
+		rec := doJSON(t, mux, http.MethodPost, "/api/decks", c)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("case %d: status = %d, body = %s", i, rec.Code, rec.Body)
+		}
+	}
+	// malformed JSON
+	req := httptest.NewRequest(http.MethodPost, "/api/decks", bytes.NewBufferString("{oops"))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("malformed JSON status = %d", rec.Code)
+	}
+}
+
+func TestCardEndpoints(t *testing.T) {
+	mux := newTestRouter(t)
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/decks",
+		createDeckReq{Title: "Words", Language: "fr"})
+	if rec.Code != http.StatusCreated {
+		t.Fatal(body(rec))
+	}
+	var deck deckJSON
+	decodeBody(t, rec, &deck)
+
+	// create card
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+		createCardReq{Word: " chat ", Translation: "кот", Example: "Le chat dort"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create card status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var card cardJSON
+	decodeBody(t, rec, &card)
+	if card.Word != "chat" || card.Box != 1 || card.Status != "new" {
+		t.Errorf("card = %+v", card)
+	}
+
+	// duplicate
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+		createCardReq{Word: "CHAT", Translation: "кот"})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("duplicate status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	// validation: empty translation
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+		createCardReq{Word: "chien", Translation: ""})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty translation status = %d", rec.Code)
+	}
+
+	// list with search
+	rec = doJSON(t, mux, http.MethodGet, "/api/decks/1/cards?q=CHA", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	var list struct {
+		Cards []cardJSON `json:"cards"`
+	}
+	decodeBody(t, rec, &list)
+	if len(list.Cards) != 1 || list.Cards[0].Word != "chat" {
+		t.Errorf("search = %+v", list)
+	}
+
+	// cards of a missing deck
+	rec = doJSON(t, mux, http.MethodGet, "/api/decks/42/cards", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing deck cards status = %d", rec.Code)
+	}
+
+	// edit
+	newTrans := "котик"
+	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/1",
+		updateCardReq{Translation: &newTrans})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d, body = %s", rec.Code, rec.Body)
+	}
+	decodeBody(t, rec, &card)
+	if card.Translation != "котик" {
+		t.Errorf("card after patch = %+v", card)
+	}
+
+	// unknown field rejected
+	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/1",
+		map[string]any{"bogus": 1})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown field status = %d", rec.Code)
+	}
+
+	// patch missing card
+	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/999",
+		updateCardReq{Translation: &newTrans})
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing card status = %d", rec.Code)
+	}
+
+	// delete
+	rec = doJSON(t, mux, http.MethodDelete, "/api/cards/1", nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body)
+	}
+	rec = doJSON(t, mux, http.MethodDelete, "/api/cards/1", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("second delete status = %d", rec.Code)
+	}
+}
+
+func TestBodySizeLimit(t *testing.T) {
+	mux := newTestRouter(t)
+	huge := bytes.Repeat([]byte("a"), maxBodyBytes+1024)
+	req := httptest.NewRequest(http.MethodPost, "/api/decks", bytes.NewReader(huge))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("huge body status = %d", rec.Code)
+	}
+}
+
+func TestDeckListCountersAndCardsFlow(t *testing.T) {
+	mux := newTestRouter(t)
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "de"})
+	if rec.Code != http.StatusCreated {
+		t.Fatal(body(rec))
+	}
+	for _, c := range []createCardReq{
+		{Word: "Haus", Translation: "дом"},
+		{Word: "Baum", Translation: "дерево"},
+	} {
+		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+			t.Fatalf("create card: %s", rec.Body)
+		}
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	var list struct {
+		Decks []deckJSON `json:"decks"`
+	}
+	decodeBody(t, rec, &list)
+	if len(list.Decks) != 1 || list.Decks[0].CardCount != 2 {
+		t.Errorf("counters = %+v", list)
+	}
+	// new cards are due immediately → due_count == 2
+	if list.Decks[0].DueCount != 2 {
+		t.Errorf("due_count = %d, want 2", list.Decks[0].DueCount)
+	}
+}

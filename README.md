@@ -34,6 +34,38 @@ make backup       # копия БД с меткой времени в backups/
 Google `translate_a/single` отвечает 429 и может быть заблокирован в любой момент;
 LibreTranslate и DeepL требуют ключ или платную подписку.
 
+## HTTP API (примеры с curl)
+
+Все данные — JSON, ошибки в формате `{"error": {"code", "message"}}`.
+
+```bash
+# создать стопку
+curl -X POST localhost:8080/api/decks -d '{"title":"Путешествия","language":"en"}'
+# → {"id":1,"title":"Путешествия","language":"en",...}
+
+# список стопок (со счётчиками карточек и повторений на сегодня)
+curl localhost:8080/api/decks
+
+# добавить карточку
+curl -X POST localhost:8080/api/decks/1/cards \
+  -d '{"word":"ticket","translation":"билет"}'
+# → {"id":1,"word":"ticket","status":"new","box":1,...}
+
+# дубликат в одной стопке → 409 {"error":{"code":"duplicate",...}}
+
+# карточки стопки + поиск по слову/переводу
+curl "localhost:8080/api/decks/1/cards?q=tic"
+
+# переименовать / удалить стопку
+curl -X PATCH localhost:8080/api/decks/1 -d '{"title":"Поездки"}'
+curl -X DELETE localhost:8080/api/decks/1
+
+# изменить карточку (переместить: {"deck_id":2}) / удалить
+curl -X PATCH localhost:8080/api/cards/1 -d '{"note":"на поезд"}'
+curl -X DELETE localhost:8080/api/cards/1
+```
+
 ## Статус
 
-Разработка по этапам, см. промт проекта. Этап 0: каркас.
+Этапы 0–2 готовы: каркас, домен с интервалами Лейтнера, SQLite-схема,
+стопки и карточки через API. Дальше — перевод, импорт, обучение, фронтенд.

@@ -33,14 +33,22 @@ type DeckWithCounts struct {
 	DueCount  int
 }
 
-// Validate checks deck fields.
-func (d Deck) Validate() error {
-	title := strings.TrimSpace(d.Title)
+// ValidateTitle checks a deck title coming from the outside world.
+func ValidateTitle(title string) error {
+	title = strings.TrimSpace(title)
 	if title == "" {
 		return fmt.Errorf("%w: deck title must not be empty", ErrValidation)
 	}
 	if len([]rune(title)) > MaxTitleLen {
 		return fmt.Errorf("%w: deck title is longer than %d characters", ErrValidation, MaxTitleLen)
+	}
+	return nil
+}
+
+// Validate checks deck fields (does not touch storage-level rules).
+func (d Deck) Validate() error {
+	if err := ValidateTitle(d.Title); err != nil {
+		return err
 	}
 	if !d.Language.ValidStudy() {
 		return fmt.Errorf("%w: unsupported deck language %q", ErrValidation, d.Language)

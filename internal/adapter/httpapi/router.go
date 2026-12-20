@@ -4,26 +4,50 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
+	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
 )
 
-// Deps are the dependencies of the HTTP layer. Everything is an interface
-// from port, so handlers never talk to the database directly.
+// Deps are the dependencies of the HTTP layer. Handlers talk only to
+// usecases — never to repositories directly.
 type Deps struct {
-	Decks   port.DeckRepository
-	Cards   port.CardRepository
-	Reviews port.ReviewRepository
-	Cache   port.TranslationCache
-	Clock   port.Clock
+	Decks *usecase.DeckService
+	Cards *usecase.CardService
+	Clock port.Clock
+}
+
+type api struct {
+	decks *usecase.DeckService
+	cards *usecase.CardService
+	clock port.Clock
 }
 
 // New builds the HTTP router with all API routes registered.
 func New(deps Deps) *http.ServeMux {
+	a := &api{decks: deps.Decks, cards: deps.Cards, clock: deps.Clock}
 	mux := http.NewServeMux()
+
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+
+	mux.HandleFunc("GET /api/decks", a.listDecks)
+	mux.HandleFunc("POST /api/decks", a.createDeck)
+	mux.HandleFunc("PATCH /api/decks/{id}", a.renameDeck)
+	mux.HandleFunc("DELETE /api/decks/{id}", a.deleteDeck)
+
+	mux.HandleFunc("GET /api/decks/{id}/cards", a.listCards)
+	mux.HandleFunc("POST /api/decks/{id}/cards", a.createCard)
+	mux.HandleFunc("PATCH /api/cards/{id}", a.updateCard)
+	mux.HandleFunc("DELETE /api/cards/{id}", a.deleteCard)
+
 	return mux
+}
+
+// userID is the single place where the HTTP layer resolves the current user.
+func userID(r *http.Request) int64 {
+	return auth.CurrentUser(r.Context())
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

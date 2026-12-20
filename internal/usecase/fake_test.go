@@ -1,0 +1,296 @@
+package usecase
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MrQwerty13/Card_N_Learning/internal/domain"
+	"github.com/MrQwerty13/Card_N_Learning/internal/port"
+)
+
+// fakeClock is a controllable port.Clock for tests.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// fakeDecks is an in-memory port.DeckRepository.
+type fakeDecks struct {
+	mu     sync.Mutex
+	nextID int64
+	decks  map[int64]domain.Deck
+}
+
+func newFakeDecks() *fakeDecks {
+	return &fakeDecks{nextID: 1, decks: map[int64]domain.Deck{}}
+}
+
+func (f *fakeDecks) Create(_ context.Context, deck *domain.Deck) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	deck.ID = f.nextID
+	f.nextID++
+	f.decks[deck.ID] = *deck
+	return nil
+}
+
+func (f *fakeDecks) Get(_ context.Context, userID, deckID int64) (domain.Deck, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.decks[deckID]
+	if !ok || d.UserID != userID {
+		return domain.Deck{}, domain.ErrNotFound
+	}
+	return d, nil
+}
+
+func (f *fakeDecks) List(_ context.Context, userID int64, _ time.Time) ([]domain.DeckWithCounts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.DeckWithCounts
+	for _, d := range f.decks {
+		if d.UserID == userID {
+			out = append(out, domain.DeckWithCounts{Deck: d})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
+	return out, nil
+}
+
+func (f *fakeDecks) Update(_ context.Context, userID, deckID int64, upd domain.DeckUpdate, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.decks[deckID]
+	if !ok || d.UserID != userID {
+		return domain.ErrNotFound
+	}
+	if upd.Title != nil {
+		d.Title = *upd.Title
+	}
+	d.UpdatedAt = at
+	f.decks[deckID] = d
+	return nil
+}
+
+func (f *fakeDecks) Delete(_ context.Context, userID, deckID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.decks[deckID]
+	if !ok || d.UserID != userID {
+		return domain.ErrNotFound
+	}
+	delete(f.decks, deckID)
+	return nil
+}
+
+// fakeCards is an in-memory port.CardRepository.
+type fakeCards struct {
+	mu     sync.Mutex
+	nextID int64
+	cards  map[int64]domain.Card
+}
+
+func newFakeCards() *fakeCards {
+	return &fakeCards{nextID: 1, cards: map[int64]domain.Card{}}
+}
+
+func (f *fakeCards) insert(card *domain.Card) error {
+	for _, c := range f.cards {
+		if c.DeckID == card.DeckID && domain.NormalizeWord(c.Word) == domain.NormalizeWord(card.Word) {
+			return domain.ErrDuplicate
+		}
+	}
+	card.ID = f.nextID
+	f.nextID++
+	f.cards[card.ID] = *card
+	return nil
+}
+
+func (f *fakeCards) Create(_ context.Context, card *domain.Card) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.insert(card)
+}
+
+func (f *fakeCards) CreateBatch(_ context.Context, cards []domain.Card) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	added := make([]int64, 0, len(cards))
+	for i := range cards {
+		if err := f.insert(&cards[i]); err != nil {
+			for _, id := range added {
+				delete(f.cards, id)
+			}
+			return err
+		}
+		added = append(added, cards[i].ID)
+	}
+	return nil
+}
+
+func (f *fakeCards) Get(_ context.Context, userID, cardID int64) (domain.Card, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.cards[cardID]
+	if !ok || c.UserID != userID {
+		return domain.Card{}, domain.ErrNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeCards) ListByDeck(_ context.Context, userID, deckID int64, query string) ([]domain.Card, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	q := strings.ToLower(strings.TrimSpace(query))
+	var out []domain.Card
+	for _, c := range f.cards {
+		if c.UserID != userID || c.DeckID != deckID {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(domain.NormalizeWord(c.Word), strings.ToLower(domain.NormalizeWord(q))) &&
+			!strings.Contains(strings.ToLower(c.Translation), q) {
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakeCards) ListAll(_ context.Context, userID int64) ([]domain.Card, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.Card
+	for _, c := range f.cards {
+		if c.UserID == userID {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakeCards) Due(_ context.Context, userID int64, deckIDs []int64, now time.Time, limit int) ([]domain.Card, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	deckSet := map[int64]bool{}
+	for _, id := range deckIDs {
+		deckSet[id] = true
+	}
+	var out []domain.Card
+	for _, c := range f.cards {
+		if c.UserID != userID || !c.NextReviewAt.After(now) {
+			continue
+		}
+		if len(deckIDs) > 0 && !deckSet[c.DeckID] {
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NextReviewAt.Before(out[j].NextReviewAt) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *fakeCards) CountWord(_ context.Context, userID, deckID int64, normalizedWord string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.cards {
+		if c.UserID == userID && c.DeckID == deckID && domain.NormalizeWord(c.Word) == normalizedWord {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeCards) Update(_ context.Context, userID, cardID int64, upd domain.CardUpdate, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.cards[cardID]
+	if !ok || c.UserID != userID {
+		return domain.ErrNotFound
+	}
+	if upd.DeckID != nil {
+		c.DeckID = *upd.DeckID
+	}
+	if upd.Word != nil {
+		c.Word = *upd.Word
+	}
+	if upd.Translation != nil {
+		c.Translation = *upd.Translation
+	}
+	if upd.Example != nil {
+		c.Example = *upd.Example
+	}
+	if upd.Note != nil {
+		c.Note = *upd.Note
+	}
+	for _, other := range f.cards {
+		if other.ID != c.ID && other.DeckID == c.DeckID &&
+			domain.NormalizeWord(other.Word) == domain.NormalizeWord(c.Word) {
+			return domain.ErrDuplicate
+		}
+	}
+	c.UpdatedAt = at
+	f.cards[c.ID] = c
+	return nil
+}
+
+func (f *fakeCards) UpdateSchedule(_ context.Context, userID, cardID int64, s domain.Schedule, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.cards[cardID]
+	if !ok || c.UserID != userID {
+		return domain.ErrNotFound
+	}
+	c.Box, c.Status, c.NextReviewAt, c.UpdatedAt = s.Box, s.Status, s.NextReviewAt, at
+	f.cards[c.ID] = c
+	return nil
+}
+
+func (f *fakeCards) Delete(_ context.Context, userID, cardID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.cards[cardID]
+	if !ok || c.UserID != userID {
+		return domain.ErrNotFound
+	}
+	delete(f.cards, cardID)
+	return nil
+}
+
+func (f *fakeCards) DeleteByDeck(_ context.Context, userID, deckID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, c := range f.cards {
+		if c.UserID == userID && c.DeckID == deckID {
+			delete(f.cards, id)
+		}
+	}
+	return nil
+}
+
+var (
+	_ port.DeckRepository = (*fakeDecks)(nil)
+	_ port.CardRepository = (*fakeCards)(nil)
+	_ port.Clock          = (*fakeClock)(nil)
+)
