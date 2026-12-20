@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/httpapi"
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/sqlite"
+	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/config"
+	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 	"github.com/MrQwerty13/Card_N_Learning/web"
 )
 
@@ -31,7 +34,30 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	mux := httpapi.New(logger)
+	db, err := sqlite.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		return err
+	}
+	clock := port.SystemClock{}
+	if err := sqlite.NewUserRepo(db).EnsureLocalUser(ctx, auth.LocalUserID, clock.Now()); err != nil {
+		return err
+	}
+
+	mux := httpapi.New(httpapi.Deps{
+		Decks:   sqlite.NewDeckRepo(db),
+		Cards:   sqlite.NewCardRepo(db),
+		Reviews: sqlite.NewReviewRepo(db),
+		Cache:   sqlite.NewCacheRepo(db),
+		Clock:   clock,
+	})
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))
 
 	srv := &http.Server{
@@ -42,9 +68,6 @@ func run(logger *slog.Logger) error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {

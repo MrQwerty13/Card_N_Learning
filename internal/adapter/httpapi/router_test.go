@@ -1,15 +1,17 @@
 package httpapi
 
 import (
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
+func testRouter() *http.ServeMux {
+	return New(Deps{})
+}
+
 func TestHealth(t *testing.T) {
-	mux := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mux := testRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	rec := httptest.NewRecorder()
@@ -24,7 +26,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestUnknownAPINotFound(t *testing.T) {
-	mux := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mux := testRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/nope", nil)
 	rec := httptest.NewRecorder()
