@@ -17,7 +17,6 @@ import (
 	"github.com/MrQwerty13/Card_N_Learning/internal/config"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
-	"github.com/MrQwerty13/Card_N_Learning/web"
 )
 
 func main() {
@@ -70,8 +69,6 @@ func run(logger *slog.Logger) error {
 		Study:     usecase.NewStudyService(decks, cards, sqlite.NewReviewRepo(db), clock),
 		Clock:     clock,
 	})
-	mux.Handle("/", http.FileServer(http.FS(web.FS)))
-
 	srv := &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           mux,

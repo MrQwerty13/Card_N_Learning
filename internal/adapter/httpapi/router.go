@@ -7,6 +7,7 @@ import (
 	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
+	"github.com/MrQwerty13/Card_N_Learning/web"
 )
 
 // Deps are the dependencies of the HTTP layer. Handlers talk only to
@@ -58,6 +59,9 @@ func New(deps Deps) *http.ServeMux {
 
 	mux.HandleFunc("GET /api/study/queue", a.studyQueue)
 	mux.HandleFunc("POST /api/study/answers", a.submitAnswers)
+
+	// SPA static files (index.html, style.css, app.js) embedded via web.FS.
+	mux.Handle("/", http.FileServer(http.FS(web.FS)))
 
 	return mux
 }
