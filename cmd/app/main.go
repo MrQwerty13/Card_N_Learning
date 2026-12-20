@@ -61,10 +61,12 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	translateSvc := usecase.NewTranslateService(cache, translator, providerName, clock, 0)
 	mux := httpapi.New(httpapi.Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
-		Translate: usecase.NewTranslateService(cache, translator, providerName, clock, 0),
+		Translate: translateSvc,
+		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
 		Clock:     clock,
 	})
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))

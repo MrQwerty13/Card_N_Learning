@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,10 +44,12 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 	if err != nil {
 		t.Fatal(err)
 	}
+	translateSvc := usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second)
 	return New(Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
-		Translate: usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second),
+		Translate: translateSvc,
+		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
 		Clock:     clock,
 	})
 }
@@ -355,5 +358,98 @@ func TestTranslateEndpointUnavailable(t *testing.T) {
 	decodeBody(t, rec, &e)
 	if e.Error.Code != codeUnavailable || e.Error.Message == "" {
 		t.Errorf("error = %+v", e)
+	}
+}
+
+func TestImportEndpoints(t *testing.T) {
+	mux := newTestRouter(t)
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "Импорт", Language: "en"})
+	if rec.Code != http.StatusCreated {
+		t.Fatal(rec.Body)
+	}
+
+	// preview: one parsed line, one auto-translated (fake provider), one duplicate
+	text := "cat - кот\ndog\nCAT"
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: text})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var prev struct {
+		Rows []importRowJSON `json:"rows"`
+	}
+	decodeBody(t, rec, &prev)
+	if len(prev.Rows) != 3 {
+		t.Fatalf("rows = %d: %+v", len(prev.Rows), prev.Rows)
+	}
+	if prev.Rows[0].Translation != "кот" || !prev.Rows[0].Selected {
+		t.Errorf("parsed row = %+v", prev.Rows[0])
+	}
+	if prev.Rows[1].Translation != "dog [en→ru]" || !prev.Rows[1].HasTranslation {
+		t.Errorf("auto-translated row = %+v", prev.Rows[1])
+	}
+	if !prev.Rows[2].Duplicate || prev.Rows[2].Selected {
+		t.Errorf("duplicate row = %+v", prev.Rows[2])
+	}
+
+	// commit only the selected rows
+	selected := []importCommitRowJSON{}
+	for _, row := range prev.Rows {
+		if row.Selected {
+			selected = append(selected, importCommitRowJSON{Word: row.Word, Translation: row.Translation})
+		}
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit", importCommitReq{Rows: selected})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("commit status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var committed struct {
+		Imported int `json:"imported"`
+	}
+	decodeBody(t, rec, &committed)
+	if committed.Imported != 2 {
+		t.Errorf("imported = %d", committed.Imported)
+	}
+
+	// committing the duplicate row → 409
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit",
+		importCommitReq{Rows: []importCommitRowJSON{{Word: "CAT", Translation: "x"}}})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("duplicate commit status = %d, body = %s", rec.Code, rec.Body)
+	}
+}
+
+func TestImportPreviewValidation(t *testing.T) {
+	mux := newTestRouter(t)
+
+	// the deck must exist so validation runs before the 404 lookup
+	if rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "en"}); rec.Code != http.StatusCreated {
+		t.Fatal(rec.Body)
+	}
+
+	// blank text
+	rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: "  "})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("blank text status = %d", rec.Code)
+	}
+	// missing deck
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/999/import/preview", importPreviewReq{Text: "word"})
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing deck status = %d", rec.Code)
+	}
+	// empty commit
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit", importCommitReq{})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty commit status = %d", rec.Code)
+	}
+	// 201 lines
+	var lines []string
+	for i := 0; i <= 200; i++ {
+		lines = append(lines, "word")
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview",
+		importPreviewReq{Text: strings.Join(lines, "\n")})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("too many lines status = %d", rec.Code)
 	}
 }

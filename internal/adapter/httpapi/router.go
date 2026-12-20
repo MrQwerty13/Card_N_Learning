@@ -15,6 +15,7 @@ type Deps struct {
 	Decks     *usecase.DeckService
 	Cards     *usecase.CardService
 	Translate *usecase.TranslateService
+	Imports   *usecase.ImportService
 	Clock     port.Clock
 }
 
@@ -22,14 +23,15 @@ type api struct {
 	decks     *usecase.DeckService
 	cards     *usecase.CardService
 	translate *usecase.TranslateService
+	imports   *usecase.ImportService
 	clock     port.Clock
 }
 
 // New builds the HTTP router with all API routes registered.
 func New(deps Deps) *http.ServeMux {
 	a := &api{
-		decks: deps.Decks, cards: deps.Cards,
-		translate: deps.Translate, clock: deps.Clock,
+		decks: deps.Decks, cards: deps.Cards, translate: deps.Translate,
+		imports: deps.Imports, clock: deps.Clock,
 	}
 	mux := http.NewServeMux()
 
@@ -48,6 +50,9 @@ func New(deps Deps) *http.ServeMux {
 	mux.HandleFunc("DELETE /api/cards/{id}", a.deleteCard)
 
 	mux.HandleFunc("GET /api/translate", a.handleTranslate)
+
+	mux.HandleFunc("POST /api/decks/{id}/import/preview", a.importPreview)
+	mux.HandleFunc("POST /api/decks/{id}/import/commit", a.importCommit)
 
 	return mux
 }
