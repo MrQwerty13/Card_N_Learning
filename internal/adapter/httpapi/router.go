@@ -18,6 +18,7 @@ type Deps struct {
 	Translate *usecase.TranslateService
 	Imports   *usecase.ImportService
 	Study     *usecase.StudyService
+	Stats     *usecase.StatsService
 	Clock     port.Clock
 }
 
@@ -27,6 +28,7 @@ type api struct {
 	translate *usecase.TranslateService
 	imports   *usecase.ImportService
 	study     *usecase.StudyService
+	stats     *usecase.StatsService
 	clock     port.Clock
 }
 
@@ -34,7 +36,7 @@ type api struct {
 func New(deps Deps) *http.ServeMux {
 	a := &api{
 		decks: deps.Decks, cards: deps.Cards, translate: deps.Translate,
-		imports: deps.Imports, study: deps.Study, clock: deps.Clock,
+		imports: deps.Imports, study: deps.Study, stats: deps.Stats, clock: deps.Clock,
 	}
 	mux := http.NewServeMux()
 
@@ -59,6 +61,8 @@ func New(deps Deps) *http.ServeMux {
 
 	mux.HandleFunc("GET /api/study/queue", a.studyQueue)
 	mux.HandleFunc("POST /api/study/answers", a.submitAnswers)
+
+	mux.HandleFunc("GET /api/stats", a.getStats)
 
 	// SPA static files (index.html, style.css, app.js) embedded via web.FS.
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))

@@ -126,6 +126,7 @@ async function route() {
   try {
     if (parts[0] === "decks" && parts[1]) await viewDeck(app, Number(parts[1]));
     else if (parts[0] === "study") await viewStudy(app, params);
+    else if (parts[0] === "stats") await viewStats(app);
     else await viewDecks(app);
   } catch (err) {
     app.append(h("div", { class: "error-box", text: err.message || "Ошибка загрузки" }));
@@ -789,6 +790,81 @@ async function viewStudy(root, params) {
         h("button", { class: "btn btn-lg", text: "Настроить", onclick: backToSetup }),
         h("a", { class: "btn btn-lg", href: "#/decks", text: "К стопкам" }))));
   }
+}
+
+/* ---------- stats view ---------- */
+
+function barRow(label, value, max) {
+  const pct = value > 0 && max > 0 ? Math.max(3, Math.round((value / max) * 100)) : 0;
+  return h("div", { class: "bar-row" },
+    h("span", { class: "bar-label", text: label }),
+    h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${pct}%` })),
+    h("span", { class: "bar-value", text: String(value) }));
+}
+
+async function viewStats(root) {
+  const st = await api("/api/stats");
+  root.append(
+    h("h1", { text: "Статистика" }),
+    h("div", { class: "muted", text: "Ваш прогресс в цифрах" }));
+
+  const metric = (value, label) => h("div", { class: "metric" },
+    h("div", { class: "metric-value", text: String(value) }),
+    h("div", { class: "metric-label", text: label }));
+  root.append(h("div", { class: "metrics" },
+    metric(st.cards.total, "карточек"),
+    metric(st.due, "к повторению"),
+    metric(st.cards.mastered, "выучено"),
+    metric(st.reviews.accuracy + "%", "точность"),
+    metric(st.reviews.streak_days, "серия дней"),
+    metric(st.reviews.total, "ответов")));
+
+  if (st.cards.total === 0 && st.reviews.total === 0) {
+    root.append(h("div", { class: "empty", text: "Пока нет данных — добавьте карточки и начните повторение." }));
+    return;
+  }
+
+  // --- statuses ---
+  const maxStatus = Math.max(st.cards.total, 1);
+  root.append(h("div", { class: "panel" },
+    h("h2", { style: "margin-top:0", text: "Статусы" }),
+    barRow("Новые", st.cards.new, maxStatus),
+    barRow("Учится", st.cards.learning, maxStatus),
+    barRow("Выучено", st.cards.mastered, maxStatus)));
+
+  // --- Leitner boxes ---
+  const intervals = [1, 2, 4, 8, 16];
+  const maxBox = Math.max(...st.boxes, 1);
+  root.append(h("div", { class: "panel" },
+    h("h2", { style: "margin-top:0", text: "Коробки Лейтнера" }),
+    ...st.boxes.map((n, i) =>
+      barRow(`Коробка ${i + 1} · ${intervals[i]} дн.`, n, maxBox))));
+
+  // --- daily activity ---
+  const daily = st.reviews.daily || [];
+  const maxDay = Math.max(...daily.map((d) => d.total), 1);
+  const chart = h("div", { class: "chart" },
+    ...daily.map((d) => {
+      const pct = d.total > 0 ? Math.max(6, Math.round((d.total / maxDay) * 100)) : 0;
+      const dd = new Date(d.date + "T12:00:00");
+      const pretty = dd.toLocaleDateString("ru-RU");
+      return h("div", {
+        class: "col" + (d.total ? "" : " zero"),
+        style: `height:${pct}%`,
+        title: `${pretty}: ${d.total} отв., ${d.correct} верно`,
+      });
+    }));
+  const fmtShort = (s) => {
+    const [, m, d] = s.split("-");
+    return `${Number(d)}.${Number(m)}`;
+  };
+  root.append(h("div", { class: "panel" },
+    h("h2", { style: "margin-top:0", text: "Активность за 30 дней" }),
+    chart,
+    h("div", { class: "chart-axis" },
+      daily.length ? h("span", { text: fmtShort(daily[0].date) }) : null,
+      h("span", { text: `всего ответов: ${st.reviews.total}, верно: ${st.reviews.correct}` }),
+      daily.length ? h("span", { text: fmtShort(daily[daily.length - 1].date) }) : null)));
 }
 
 /* ---------- global key handling & boot ---------- */

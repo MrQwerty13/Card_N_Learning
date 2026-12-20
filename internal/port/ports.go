@@ -64,6 +64,12 @@ type CardRepository interface {
 type ReviewRepository interface {
 	Add(ctx context.Context, review *domain.Review) error
 	AddBatch(ctx context.Context, reviews []domain.Review) error
+	// Totals returns the lifetime review count and the number of correct
+	// answers for the user.
+	Totals(ctx context.Context, userID int64) (total, correct int, err error)
+	// Since returns reviews created at or after the given instant,
+	// ordered chronologically (used for daily activity statistics).
+	Since(ctx context.Context, userID int64, since time.Time) ([]domain.Review, error)
 }
 
 // TranslationCache is a persistent cache of provider translations.

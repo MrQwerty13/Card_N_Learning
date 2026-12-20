@@ -334,4 +334,32 @@ func (f *fakeReviews) all() []domain.Review {
 	return out
 }
 
+func (f *fakeReviews) Totals(_ context.Context, userID int64) (total, correct int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.reviews {
+		if r.UserID != userID {
+			continue
+		}
+		total++
+		if r.Result == domain.ResultCorrect {
+			correct++
+		}
+	}
+	return total, correct, nil
+}
+
+func (f *fakeReviews) Since(_ context.Context, userID int64, since time.Time) ([]domain.Review, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.Review
+	for _, r := range f.reviews {
+		if r.UserID == userID && !r.CreatedAt.Before(since) {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
 var _ port.ReviewRepository = (*fakeReviews)(nil)

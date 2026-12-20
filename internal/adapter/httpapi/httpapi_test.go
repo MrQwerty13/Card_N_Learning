@@ -52,6 +52,7 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 		Translate: translateSvc,
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
 		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
+		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
 		Clock:     clock,
 	})
 }
@@ -558,5 +559,92 @@ func TestStudyQueueAndAnswers(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("empty body status = %d", rec.Code)
+	}
+}
+
+func TestStats(t *testing.T) {
+	mux := newTestRouter(t)
+
+	// empty database → zeros, 30 daily points
+	rec := doJSON(t, mux, http.MethodGet, "/api/stats", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var st struct {
+		Decks int `json:"decks"`
+		Cards struct {
+			Total    int `json:"total"`
+			New      int `json:"new"`
+			Learning int `json:"learning"`
+			Mastered int `json:"mastered"`
+		} `json:"cards"`
+		Boxes   []int `json:"boxes"`
+		Due     int   `json:"due"`
+		Reviews struct {
+			Total      int     `json:"total"`
+			Correct    int     `json:"correct"`
+			Accuracy   float64 `json:"accuracy"`
+			StreakDays int     `json:"streak_days"`
+			Daily      []struct {
+				Date    string `json:"date"`
+				Total   int    `json:"total"`
+				Correct int    `json:"correct"`
+			} `json:"daily"`
+		} `json:"reviews"`
+	}
+	decodeBody(t, rec, &st)
+	if st.Decks != 0 || st.Cards.Total != 0 || st.Due != 0 {
+		t.Errorf("empty stats = %+v", st)
+	}
+	if len(st.Boxes) != 5 || len(st.Reviews.Daily) != 30 {
+		t.Errorf("boxes=%d daily=%d", len(st.Boxes), len(st.Reviews.Daily))
+	}
+
+	// one deck, three cards, two answers
+	doJSON(t, mux, http.MethodPost, "/api/decks",
+		createDeckReq{Title: "S", Language: "en"})
+	for _, c := range []createCardReq{
+		{Word: "cat", Translation: "кот"},
+		{Word: "dog", Translation: "собака"},
+		{Word: "bird", Translation: "птица"},
+	} {
+		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+			t.Fatal(rec.Body)
+		}
+	}
+	for _, a := range []answerJSON{
+		{CardID: 1, Result: "correct", Mode: "cards", Direction: "forward"},
+		{CardID: 2, Result: "incorrect", Mode: "cards", Direction: "forward"},
+	} {
+		if rec := doJSON(t, mux, http.MethodPost, "/api/study/answers", a); rec.Code != http.StatusOK {
+			t.Fatal(rec.Body)
+		}
+	}
+
+	rec = doJSON(t, mux, http.MethodGet, "/api/stats", nil)
+	decodeBody(t, rec, &st)
+	if st.Decks != 1 {
+		t.Errorf("decks = %d", st.Decks)
+	}
+	// two answered cards moved to learning (+1/+2 days), one stays new & due
+	if st.Cards.Total != 3 || st.Cards.New != 1 || st.Cards.Learning != 2 {
+		t.Errorf("cards = %+v", st.Cards)
+	}
+	// box1: the incorrect answer (stays) + the untouched new card; box2: the correct one
+	if st.Boxes[0] != 2 || st.Boxes[1] != 1 {
+		t.Errorf("boxes = %v, want [2 1 0 0 0]", st.Boxes)
+	}
+	if st.Due != 1 {
+		t.Errorf("due = %d, want 1", st.Due)
+	}
+	if st.Reviews.Total != 2 || st.Reviews.Correct != 1 || st.Reviews.Accuracy != 50 {
+		t.Errorf("reviews = %+v", st.Reviews)
+	}
+	if st.Reviews.StreakDays != 1 {
+		t.Errorf("streak = %d, want 1", st.Reviews.StreakDays)
+	}
+	today := st.Reviews.Daily[len(st.Reviews.Daily)-1]
+	if today.Total != 2 || today.Correct != 1 {
+		t.Errorf("today = %+v, want 2/1", today)
 	}
 }

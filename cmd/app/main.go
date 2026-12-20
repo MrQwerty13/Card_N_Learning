@@ -61,12 +61,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	translateSvc := usecase.NewTranslateService(cache, translator, providerName, clock, 0)
+	reviews := sqlite.NewReviewRepo(db)
 	mux := httpapi.New(httpapi.Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
 		Translate: translateSvc,
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
-		Study:     usecase.NewStudyService(decks, cards, sqlite.NewReviewRepo(db), clock),
+		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
+		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
 		Clock:     clock,
 	})
 	srv := &http.Server{
