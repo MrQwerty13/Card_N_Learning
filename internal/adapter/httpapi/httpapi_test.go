@@ -45,11 +45,13 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 		t.Fatal(err)
 	}
 	translateSvc := usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second)
+	reviews := sqlite.NewReviewRepo(db)
 	return New(Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
 		Translate: translateSvc,
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
+		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
 		Clock:     clock,
 	})
 }
@@ -451,5 +453,110 @@ func TestImportPreviewValidation(t *testing.T) {
 		importPreviewReq{Text: strings.Join(lines, "\n")})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("too many lines status = %d", rec.Code)
+	}
+}
+
+func TestStudyQueueAndAnswers(t *testing.T) {
+	mux := newTestRouter(t)
+
+	if rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "S", Language: "en"}); rec.Code != http.StatusCreated {
+		t.Fatal(rec.Body)
+	}
+	for _, c := range []createCardReq{
+		{Word: "cat", Translation: "кот"},
+		{Word: "dog", Translation: "собака"},
+		{Word: "bird", Translation: "птица"},
+		{Word: "fish", Translation: "рыба"},
+	} {
+		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+			t.Fatal(rec.Body)
+		}
+	}
+
+	// queue: all cards, choice mode with options
+	rec := doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=1&mode=choice&direction=forward&shuffle=false", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("queue status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var q struct {
+		Cards []queueItemJSON `json:"cards"`
+		Total int             `json:"total"`
+	}
+	decodeBody(t, rec, &q)
+	if q.Total != 4 {
+		t.Fatalf("total = %d", q.Total)
+	}
+	for _, c := range q.Cards {
+		if len(c.Options) != 4 {
+			t.Errorf("options for %q = %v", c.Word, c.Options)
+		}
+	}
+
+	// invalid scope / missing deck
+	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=nope", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad scope status = %d", rec.Code)
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("deck without id status = %d", rec.Code)
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=999", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing deck status = %d", rec.Code)
+	}
+	// choice with too few cards
+	rec = doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "Small", Language: "en"})
+	var small deckJSON
+	decodeBody(t, rec, &small)
+	doJSON(t, mux, http.MethodPost, "/api/decks/2/cards", createCardReq{Word: "x", Translation: "у"})
+	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=2&mode=choice", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("choice with 1 card status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	// submit a single answer
+	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+		answerJSON{CardID: q.Cards[0].ID, Result: "correct", Mode: "cards", Direction: "forward", ResponseMS: 900})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answer status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var applied struct {
+		Applied []appliedJSON `json:"applied"`
+	}
+	decodeBody(t, rec, &applied)
+	if len(applied.Applied) != 1 || applied.Applied[0].Box != 2 {
+		t.Errorf("applied = %+v", applied.Applied)
+	}
+
+	// submit a batch
+	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers", submitAnswersReq{Answers: []answerJSON{
+		{CardID: q.Cards[1].ID, Result: "incorrect", Mode: "typing", Direction: "reverse"},
+		{CardID: q.Cards[2].ID, Result: "correct", Mode: "choice", Direction: "forward"},
+	}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch status = %d, body = %s", rec.Code, rec.Body)
+	}
+	decodeBody(t, rec, &applied)
+	if len(applied.Applied) != 2 {
+		t.Errorf("batch applied = %d", len(applied.Applied))
+	}
+
+	// validation: bad result, missing card, empty body
+	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+		answerJSON{CardID: 1, Result: "maybe", Mode: "cards", Direction: "forward"})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad result status = %d", rec.Code)
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+		answerJSON{CardID: 999, Result: "correct", Mode: "cards", Direction: "forward"})
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing card status = %d, body = %s", rec.Code, rec.Body)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/study/answers", bytes.NewBufferString(""))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty body status = %d", rec.Code)
 	}
 }

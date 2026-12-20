@@ -195,7 +195,7 @@ func (f *fakeCards) Due(_ context.Context, userID int64, deckIDs []int64, now ti
 	}
 	var out []domain.Card
 	for _, c := range f.cards {
-		if c.UserID != userID || !c.NextReviewAt.After(now) {
+		if c.UserID != userID || c.NextReviewAt.After(now) {
 			continue
 		}
 		if len(deckIDs) > 0 && !deckSet[c.DeckID] {
@@ -294,3 +294,44 @@ var (
 	_ port.CardRepository = (*fakeCards)(nil)
 	_ port.Clock          = (*fakeClock)(nil)
 )
+
+// fakeReviews is an in-memory port.ReviewRepository.
+type fakeReviews struct {
+	mu      sync.Mutex
+	nextID  int64
+	reviews map[int64]domain.Review
+}
+
+func newFakeReviews() *fakeReviews {
+	return &fakeReviews{nextID: 1, reviews: map[int64]domain.Review{}}
+}
+
+func (f *fakeReviews) Add(_ context.Context, review *domain.Review) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	review.ID = f.nextID
+	f.nextID++
+	f.reviews[review.ID] = *review
+	return nil
+}
+
+func (f *fakeReviews) AddBatch(_ context.Context, reviews []domain.Review) error {
+	for i := range reviews {
+		if err := f.Add(context.Background(), &reviews[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fakeReviews) all() []domain.Review {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]domain.Review, 0, len(f.reviews))
+	for _, r := range f.reviews {
+		out = append(out, r)
+	}
+	return out
+}
+
+var _ port.ReviewRepository = (*fakeReviews)(nil)

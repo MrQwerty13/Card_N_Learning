@@ -74,6 +74,17 @@ curl -X POST localhost:8080/api/decks/1/import/commit \
   -d '{"rows":[{"word":"apple","translation":"яблоко"},{"word":"banana","translation":"банан"}]}'
 # → {"imported":2}
 
+# сессия обучения: scope=deck|all|due, limit=10|20|0(все), shuffle, mode=cards|choice|typing,
+# direction=forward|reverse; mode=choice добавляет 4 варианта ответа к каждой карточке
+curl "localhost:8080/api/study/queue?scope=deck&deck=1&mode=choice&shuffle=false"
+# → {"cards":[{"id":1,"word":"cat",...,"options":["кот","собака",...]}],"total":4}
+# scope=due по умолчанию без shuffle — самые просроченные первыми
+
+# отправка ответов (одним или пачкой) — двигает Лейтнера и пишет историю
+curl -X POST localhost:8080/api/study/answers \
+  -d '{"answers":[{"card_id":1,"result":"correct","mode":"choice","direction":"forward","response_ms":1200}]}'
+# → {"applied":[{"card_id":1,"box":2,"status":"learning","next_review_at":"..."}]}
+
 # переименовать / удалить стопку
 curl -X PATCH localhost:8080/api/decks/1 -d '{"title":"Поездки"}'
 curl -X DELETE localhost:8080/api/decks/1
@@ -85,6 +96,6 @@ curl -X DELETE localhost:8080/api/cards/1
 
 ## Статус
 
-Этапы 0–4 готовы: каркас, домен с интервалами Лейтнера, SQLite-схема,
-стопки и карточки, перевод с кэшем, быстрый импорт с предпросмотром.
-Дальше — обучение/повторение, фронтенд, статистика, экспорт/импорт данных.
+Этапы 0–5 готовы: каркас, домен с интервалами Лейтнера, SQLite-схема,
+стопки и карточки, перевод с кэшем, быстрый импорт, очередь повторения
+и отправка ответов. Дальше — фронтенд, статистика, экспорт/импорт данных.

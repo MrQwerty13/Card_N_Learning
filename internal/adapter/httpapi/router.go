@@ -16,6 +16,7 @@ type Deps struct {
 	Cards     *usecase.CardService
 	Translate *usecase.TranslateService
 	Imports   *usecase.ImportService
+	Study     *usecase.StudyService
 	Clock     port.Clock
 }
 
@@ -24,6 +25,7 @@ type api struct {
 	cards     *usecase.CardService
 	translate *usecase.TranslateService
 	imports   *usecase.ImportService
+	study     *usecase.StudyService
 	clock     port.Clock
 }
 
@@ -31,7 +33,7 @@ type api struct {
 func New(deps Deps) *http.ServeMux {
 	a := &api{
 		decks: deps.Decks, cards: deps.Cards, translate: deps.Translate,
-		imports: deps.Imports, clock: deps.Clock,
+		imports: deps.Imports, study: deps.Study, clock: deps.Clock,
 	}
 	mux := http.NewServeMux()
 
@@ -53,6 +55,9 @@ func New(deps Deps) *http.ServeMux {
 
 	mux.HandleFunc("POST /api/decks/{id}/import/preview", a.importPreview)
 	mux.HandleFunc("POST /api/decks/{id}/import/commit", a.importCommit)
+
+	mux.HandleFunc("GET /api/study/queue", a.studyQueue)
+	mux.HandleFunc("POST /api/study/answers", a.submitAnswers)
 
 	return mux
 }

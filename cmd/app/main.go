@@ -67,6 +67,7 @@ func run(logger *slog.Logger) error {
 		Cards:     usecase.NewCardService(decks, cards, clock),
 		Translate: translateSvc,
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
+		Study:     usecase.NewStudyService(decks, cards, sqlite.NewReviewRepo(db), clock),
 		Clock:     clock,
 	})
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))
