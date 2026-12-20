@@ -1,6 +1,10 @@
 *.db
 *.db-*
 data/
+backups/
+bin/
 __pycache__/
 .venv/
 .env
+.DS_Store
+.obsidian/
