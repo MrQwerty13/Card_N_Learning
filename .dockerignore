@@ -8,6 +8,7 @@ backups/
 docs/
 *.md
 .env
+.env.example
 __pycache__/
 .venv/
 Dockerfile

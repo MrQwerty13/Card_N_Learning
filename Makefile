@@ -3,8 +3,9 @@ DB_PATH ?= ./data/app.db
 
 .PHONY: run build test test-race vet check backup clean docker-build docker-up docker-down
 
+# .env (HOST, PORT, TZ, TRANSLATE_PROVIDER) применяется, если файл есть
 run:
-	go run ./cmd/app
+	@set -a; if [ -f .env ]; then . ./.env; fi; set +a; exec go run ./cmd/app
 
 build:
 	go build -o $(APP) ./cmd/app
