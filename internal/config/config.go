@@ -12,6 +12,13 @@ type Config struct {
 	Port              string
 	DBPath            string
 	TranslateProvider string
+	// Yandex OAuth (login). Empty credentials disable the login flow;
+	// the API then answers 503 on /api/auth/yandex.
+	YandexClientID     string
+	YandexClientSecret string
+	// YandexRedirectURI optionally fixes the callback URL (must match one
+	// registered at Yandex). Empty = derived from the incoming request.
+	YandexRedirectURI string
 }
 
 // Load reads configuration from the environment with sensible defaults.
@@ -21,6 +28,10 @@ func Load() (Config, error) {
 		Port:              getEnv("PORT", "8080"),
 		DBPath:            getEnv("DB_PATH", "./data/app.db"),
 		TranslateProvider: strings.ToLower(getEnv("TRANSLATE_PROVIDER", "mymemory")),
+
+		YandexClientID:     getEnv("YANDEX_CLIENT_ID", ""),
+		YandexClientSecret: getEnv("YANDEX_CLIENT_SECRET", ""),
+		YandexRedirectURI:  getEnv("YANDEX_REDIRECT_URI", ""),
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err

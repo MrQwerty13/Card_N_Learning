@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,13 +19,40 @@ import (
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
 )
 
-// newTestRouter builds a real router over a temporary SQLite database.
-func newTestRouter(t *testing.T) *http.ServeMux {
+// fakeOAuth is a stub Yandex provider: every code exchanges fine and the
+// profile is whatever the test configured.
+type fakeOAuth struct {
+	profile port.OAuthProfile
+}
+
+func (f *fakeOAuth) AuthURL(state, redirectURI string) string {
+	return "https://oauth.yandex.ru/authorize?state=" + url.QueryEscape(state) +
+		"&redirect_uri=" + url.QueryEscape(redirectURI)
+}
+
+func (f *fakeOAuth) Exchange(_ context.Context, code, _ string) (string, error) {
+	return "token-" + code, nil
+}
+
+func (f *fakeOAuth) Profile(_ context.Context, _ string) (port.OAuthProfile, error) {
+	return f.profile, nil
+}
+
+// testEnv is a router with a logged-in default user (the fake Yandex
+// profile below, which lands on user id 1 via the legacy claim rule).
+type testEnv struct {
+	t           *testing.T
+	mux         http.Handler
+	oauth       *fakeOAuth
+	cookieValue string // session cookie of the default user
+}
+
+func newTestRouter(t *testing.T) *testEnv {
 	t.Helper()
 	return newTestRouterWithProvider(t, translate.ProviderFake)
 }
 
-func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
+func newTestRouterWithProvider(t *testing.T, provider string) *testEnv {
 	t.Helper()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -35,9 +64,6 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 		t.Fatal(err)
 	}
 	clock := port.SystemClock{}
-	if err := sqlite.NewUserRepo(db).EnsureLocalUser(ctx, 1, clock.Now()); err != nil {
-		t.Fatal(err)
-	}
 	decks := sqlite.NewDeckRepo(db)
 	cards := sqlite.NewCardRepo(db)
 	translator, name, err := translate.New(provider, nil)
@@ -46,7 +72,11 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 	}
 	translateSvc := usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second)
 	reviews := sqlite.NewReviewRepo(db)
-	return New(Deps{
+	fo := &fakeOAuth{profile: port.OAuthProfile{
+		ID: "yandex-tester", Login: "tester", DisplayName: "Тестер", Email: "tester@ya.ru",
+	}}
+	authSvc := usecase.NewAuthService(sqlite.NewUserRepo(db), sqlite.NewSessionRepo(db), fo, clock)
+	mux := New(Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
 		Translate: translateSvc,
@@ -54,25 +84,108 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
 		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
 		Backup:    usecase.NewBackupService(decks, cards, reviews, clock),
+		Auth:      authSvc,
 		Clock:     clock,
 	})
+	env := &testEnv{t: t, mux: mux, oauth: fo}
+	env.cookieValue = env.login()
+	return env
 }
 
-func doJSON(t *testing.T, mux *http.ServeMux, method, path string, body any) *httptest.ResponseRecorder {
-	t.Helper()
+// login runs the full OAuth dance against the fake provider and returns
+// the raw session cookie value for the currently configured profile.
+func (e *testEnv) login() string {
+	e.t.Helper()
+	rec := e.serve(httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil), "")
+	if rec.Code != http.StatusFound {
+		e.t.Fatalf("auth/yandex status = %d, body = %s", rec.Code, rec.Body)
+	}
+	loc := rec.Header().Get("Location")
+	u, err := url.Parse(loc)
+	if err != nil {
+		e.t.Fatalf("bad redirect %q: %v", loc, err)
+	}
+	state := u.Query().Get("state")
+	if state == "" {
+		e.t.Fatalf("redirect %q carries no state", loc)
+	}
+	var stateValue string
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == stateCookie {
+			stateValue = c.Value
+		}
+	}
+	if stateValue == "" {
+		e.t.Fatal("no oauth state cookie set")
+	}
+	cb := httptest.NewRequest(http.MethodGet,
+		"/api/auth/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	cb.AddCookie(&http.Cookie{Name: stateCookie, Value: stateValue})
+	rec = e.serveRaw(cb)
+	if rec.Code != http.StatusFound {
+		e.t.Fatalf("callback status = %d, body = %s", rec.Code, rec.Body)
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookie {
+			return c.Value
+		}
+	}
+	e.t.Fatal("no session cookie after callback")
+	return ""
+}
+
+// loginAs performs a login for another Yandex identity (second user).
+func (e *testEnv) loginAs(p port.OAuthProfile) string {
+	e.t.Helper()
+	old := e.oauth.profile
+	e.oauth.profile = p
+	defer func() { e.oauth.profile = old }()
+	return e.login()
+}
+
+// serveRaw passes a request straight to the router.
+func (e *testEnv) serveRaw(req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// serve is serveRaw with an optional session cookie attached.
+func (e *testEnv) serve(req *http.Request, cookieValue string) *httptest.ResponseRecorder {
+	if cookieValue != "" {
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookieValue})
+	}
+	return e.serveRaw(req)
+}
+
+// doWith sends an authenticated API request as the given session.
+func (e *testEnv) doWith(cookieValue, method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			t.Fatal(err)
+			e.t.Fatal(err)
 		}
 		rdr = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequest(method, path, rdr)
 	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	return rec
+	return e.serve(req, cookieValue)
+}
+
+// do sends an authenticated API request as the default user.
+func (e *testEnv) do(method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.doWith(e.cookieValue, method, path, body)
+}
+
+// doRaw sends an authenticated request with a pre-built body (malformed
+// JSON and other payloads that must not go through json.Marshal).
+func (e *testEnv) doRaw(method, path string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, body)
+	req.Header.Set("Content-Type", "application/json")
+	return e.serve(req, e.cookieValue)
 }
 
 func decodeBody(t *testing.T, rec *httptest.ResponseRecorder, v any) {
@@ -86,7 +199,7 @@ func TestDeckEndpoints(t *testing.T) {
 	mux := newTestRouter(t)
 
 	// create
-	rec := doJSON(t, mux, http.MethodPost, "/api/decks",
+	rec := mux.do(http.MethodPost, "/api/decks",
 		createDeckReq{Title: "Тест", Language: "en"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, body = %s", rec.Code, rec.Body)
@@ -98,7 +211,7 @@ func TestDeckEndpoints(t *testing.T) {
 	}
 
 	// list
-	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	rec = mux.do(http.MethodGet, "/api/decks", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status = %d", rec.Code)
 	}
@@ -111,13 +224,13 @@ func TestDeckEndpoints(t *testing.T) {
 	}
 
 	// rename
-	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "Новое"})
+	rec = mux.do(http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "Новое"})
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("rename status = %d, body = %s", rec.Code, rec.Body)
 	}
 
 	// rename validation error
-	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "  "})
+	rec = mux.do(http.MethodPatch, "/api/decks/1", renameDeckReq{Title: "  "})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("rename empty status = %d", rec.Code)
 	}
@@ -128,23 +241,23 @@ func TestDeckEndpoints(t *testing.T) {
 	}
 
 	// 404
-	rec = doJSON(t, mux, http.MethodPatch, "/api/decks/999", renameDeckReq{Title: "X"})
+	rec = mux.do(http.MethodPatch, "/api/decks/999", renameDeckReq{Title: "X"})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing deck status = %d", rec.Code)
 	}
 
 	// invalid id
-	rec = doJSON(t, mux, http.MethodDelete, "/api/decks/abc", nil)
+	rec = mux.do(http.MethodDelete, "/api/decks/abc", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad id status = %d", rec.Code)
 	}
 
 	// delete
-	rec = doJSON(t, mux, http.MethodDelete, "/api/decks/1", nil)
+	rec = mux.do(http.MethodDelete, "/api/decks/1", nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body)
 	}
-	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	rec = mux.do(http.MethodGet, "/api/decks", nil)
 	decodeBody(t, rec, &list)
 	if len(list.Decks) != 0 {
 		t.Errorf("decks after delete = %+v", list)
@@ -162,15 +275,13 @@ func TestCreateDeckValidation(t *testing.T) {
 		{Title: "ok", Language: ""},
 	}
 	for i, c := range cases {
-		rec := doJSON(t, mux, http.MethodPost, "/api/decks", c)
+		rec := mux.do(http.MethodPost, "/api/decks", c)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("case %d: status = %d, body = %s", i, rec.Code, rec.Body)
 		}
 	}
 	// malformed JSON
-	req := httptest.NewRequest(http.MethodPost, "/api/decks", bytes.NewBufferString("{oops"))
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	rec := mux.doRaw(http.MethodPost, "/api/decks", bytes.NewBufferString("{oops"))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("malformed JSON status = %d", rec.Code)
 	}
@@ -179,7 +290,7 @@ func TestCreateDeckValidation(t *testing.T) {
 func TestCardEndpoints(t *testing.T) {
 	mux := newTestRouter(t)
 
-	rec := doJSON(t, mux, http.MethodPost, "/api/decks",
+	rec := mux.do(http.MethodPost, "/api/decks",
 		createDeckReq{Title: "Words", Language: "fr"})
 	if rec.Code != http.StatusCreated {
 		t.Fatal(body(rec))
@@ -188,7 +299,7 @@ func TestCardEndpoints(t *testing.T) {
 	decodeBody(t, rec, &deck)
 
 	// create card
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+	rec = mux.do(http.MethodPost, "/api/decks/1/cards",
 		createCardReq{Word: " chat ", Translation: "кот", Example: "Le chat dort"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create card status = %d, body = %s", rec.Code, rec.Body)
@@ -200,21 +311,21 @@ func TestCardEndpoints(t *testing.T) {
 	}
 
 	// duplicate
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+	rec = mux.do(http.MethodPost, "/api/decks/1/cards",
 		createCardReq{Word: "CHAT", Translation: "кот"})
 	if rec.Code != http.StatusConflict {
 		t.Errorf("duplicate status = %d, body = %s", rec.Code, rec.Body)
 	}
 
 	// validation: empty translation
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+	rec = mux.do(http.MethodPost, "/api/decks/1/cards",
 		createCardReq{Word: "chien", Translation: ""})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("empty translation status = %d", rec.Code)
 	}
 
 	// list with search
-	rec = doJSON(t, mux, http.MethodGet, "/api/decks/1/cards?q=CHA", nil)
+	rec = mux.do(http.MethodGet, "/api/decks/1/cards?q=CHA", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status = %d", rec.Code)
 	}
@@ -227,14 +338,14 @@ func TestCardEndpoints(t *testing.T) {
 	}
 
 	// cards of a missing deck
-	rec = doJSON(t, mux, http.MethodGet, "/api/decks/42/cards", nil)
+	rec = mux.do(http.MethodGet, "/api/decks/42/cards", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing deck cards status = %d", rec.Code)
 	}
 
 	// edit
 	newTrans := "котик"
-	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/1",
+	rec = mux.do(http.MethodPatch, "/api/cards/1",
 		updateCardReq{Translation: &newTrans})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch status = %d, body = %s", rec.Code, rec.Body)
@@ -245,25 +356,25 @@ func TestCardEndpoints(t *testing.T) {
 	}
 
 	// unknown field rejected
-	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/1",
+	rec = mux.do(http.MethodPatch, "/api/cards/1",
 		map[string]any{"bogus": 1})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown field status = %d", rec.Code)
 	}
 
 	// patch missing card
-	rec = doJSON(t, mux, http.MethodPatch, "/api/cards/999",
+	rec = mux.do(http.MethodPatch, "/api/cards/999",
 		updateCardReq{Translation: &newTrans})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing card status = %d", rec.Code)
 	}
 
 	// delete
-	rec = doJSON(t, mux, http.MethodDelete, "/api/cards/1", nil)
+	rec = mux.do(http.MethodDelete, "/api/cards/1", nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body)
 	}
-	rec = doJSON(t, mux, http.MethodDelete, "/api/cards/1", nil)
+	rec = mux.do(http.MethodDelete, "/api/cards/1", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("second delete status = %d", rec.Code)
 	}
@@ -272,9 +383,7 @@ func TestCardEndpoints(t *testing.T) {
 func TestBodySizeLimit(t *testing.T) {
 	mux := newTestRouter(t)
 	huge := bytes.Repeat([]byte("a"), maxBodyBytes+1024)
-	req := httptest.NewRequest(http.MethodPost, "/api/decks", bytes.NewReader(huge))
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	rec := mux.doRaw(http.MethodPost, "/api/decks", bytes.NewReader(huge))
 	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("huge body status = %d", rec.Code)
 	}
@@ -283,7 +392,7 @@ func TestBodySizeLimit(t *testing.T) {
 func TestDeckListCountersAndCardsFlow(t *testing.T) {
 	mux := newTestRouter(t)
 
-	rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "de"})
+	rec := mux.do(http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "de"})
 	if rec.Code != http.StatusCreated {
 		t.Fatal(body(rec))
 	}
@@ -291,11 +400,11 @@ func TestDeckListCountersAndCardsFlow(t *testing.T) {
 		{Word: "Haus", Translation: "дом"},
 		{Word: "Baum", Translation: "дерево"},
 	} {
-		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+		if rec := mux.do(http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
 			t.Fatalf("create card: %s", rec.Body)
 		}
 	}
-	rec = doJSON(t, mux, http.MethodGet, "/api/decks", nil)
+	rec = mux.do(http.MethodGet, "/api/decks", nil)
 	var list struct {
 		Decks []deckJSON `json:"decks"`
 	}
@@ -312,7 +421,7 @@ func TestDeckListCountersAndCardsFlow(t *testing.T) {
 func TestTranslateEndpoint(t *testing.T) {
 	mux := newTestRouter(t)
 
-	rec := doJSON(t, mux, http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
+	rec := mux.do(http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -327,7 +436,7 @@ func TestTranslateEndpoint(t *testing.T) {
 	}
 
 	// second call is served from the persistent cache
-	rec = doJSON(t, mux, http.MethodGet, "/api/translate?q=CAT&from=en&to=ru", nil)
+	rec = mux.do(http.MethodGet, "/api/translate?q=CAT&from=en&to=ru", nil)
 	decodeBody(t, rec, &resp)
 	if !resp.Cached || resp.Provider != "cache" {
 		t.Errorf("second call = %+v", resp)
@@ -344,7 +453,7 @@ func TestTranslateEndpointValidation(t *testing.T) {
 		"?q=cat&from=en",
 	}
 	for i, qs := range cases {
-		rec := doJSON(t, mux, http.MethodGet, "/api/translate"+qs, nil)
+		rec := mux.do(http.MethodGet, "/api/translate"+qs, nil)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("case %d (%s): status = %d, body = %s", i, qs, rec.Code, rec.Body)
 		}
@@ -354,7 +463,7 @@ func TestTranslateEndpointValidation(t *testing.T) {
 func TestTranslateEndpointUnavailable(t *testing.T) {
 	mux := newTestRouterWithProvider(t, translate.ProviderNone)
 
-	rec := doJSON(t, mux, http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
+	rec := mux.do(http.MethodGet, "/api/translate?q=cat&from=en&to=ru", nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -368,14 +477,14 @@ func TestTranslateEndpointUnavailable(t *testing.T) {
 func TestImportEndpoints(t *testing.T) {
 	mux := newTestRouter(t)
 
-	rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "Импорт", Language: "en"})
+	rec := mux.do(http.MethodPost, "/api/decks", createDeckReq{Title: "Импорт", Language: "en"})
 	if rec.Code != http.StatusCreated {
 		t.Fatal(rec.Body)
 	}
 
 	// preview: one parsed line, one auto-translated (fake provider), one duplicate
 	text := "cat - кот\ndog\nCAT"
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: text})
+	rec = mux.do(http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: text})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -403,7 +512,7 @@ func TestImportEndpoints(t *testing.T) {
 			selected = append(selected, importCommitRowJSON{Word: row.Word, Translation: row.Translation})
 		}
 	}
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit", importCommitReq{Rows: selected})
+	rec = mux.do(http.MethodPost, "/api/decks/1/import/commit", importCommitReq{Rows: selected})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("commit status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -416,7 +525,7 @@ func TestImportEndpoints(t *testing.T) {
 	}
 
 	// committing the duplicate row → 409
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit",
+	rec = mux.do(http.MethodPost, "/api/decks/1/import/commit",
 		importCommitReq{Rows: []importCommitRowJSON{{Word: "CAT", Translation: "x"}}})
 	if rec.Code != http.StatusConflict {
 		t.Errorf("duplicate commit status = %d, body = %s", rec.Code, rec.Body)
@@ -427,22 +536,22 @@ func TestImportPreviewValidation(t *testing.T) {
 	mux := newTestRouter(t)
 
 	// the deck must exist so validation runs before the 404 lookup
-	if rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "en"}); rec.Code != http.StatusCreated {
+	if rec := mux.do(http.MethodPost, "/api/decks", createDeckReq{Title: "D", Language: "en"}); rec.Code != http.StatusCreated {
 		t.Fatal(rec.Body)
 	}
 
 	// blank text
-	rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: "  "})
+	rec := mux.do(http.MethodPost, "/api/decks/1/import/preview", importPreviewReq{Text: "  "})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("blank text status = %d", rec.Code)
 	}
 	// missing deck
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/999/import/preview", importPreviewReq{Text: "word"})
+	rec = mux.do(http.MethodPost, "/api/decks/999/import/preview", importPreviewReq{Text: "word"})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing deck status = %d", rec.Code)
 	}
 	// empty commit
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/commit", importCommitReq{})
+	rec = mux.do(http.MethodPost, "/api/decks/1/import/commit", importCommitReq{})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("empty commit status = %d", rec.Code)
 	}
@@ -451,7 +560,7 @@ func TestImportPreviewValidation(t *testing.T) {
 	for i := 0; i <= 200; i++ {
 		lines = append(lines, "word")
 	}
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks/1/import/preview",
+	rec = mux.do(http.MethodPost, "/api/decks/1/import/preview",
 		importPreviewReq{Text: strings.Join(lines, "\n")})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("too many lines status = %d", rec.Code)
@@ -461,7 +570,7 @@ func TestImportPreviewValidation(t *testing.T) {
 func TestStudyQueueAndAnswers(t *testing.T) {
 	mux := newTestRouter(t)
 
-	if rec := doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "S", Language: "en"}); rec.Code != http.StatusCreated {
+	if rec := mux.do(http.MethodPost, "/api/decks", createDeckReq{Title: "S", Language: "en"}); rec.Code != http.StatusCreated {
 		t.Fatal(rec.Body)
 	}
 	for _, c := range []createCardReq{
@@ -470,13 +579,13 @@ func TestStudyQueueAndAnswers(t *testing.T) {
 		{Word: "bird", Translation: "птица"},
 		{Word: "fish", Translation: "рыба"},
 	} {
-		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+		if rec := mux.do(http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
 			t.Fatal(rec.Body)
 		}
 	}
 
 	// queue: all cards, choice mode with options
-	rec := doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=1&mode=choice&direction=forward&shuffle=false", nil)
+	rec := mux.do(http.MethodGet, "/api/study/queue?scope=deck&deck=1&mode=choice&direction=forward&shuffle=false", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("queue status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -495,30 +604,30 @@ func TestStudyQueueAndAnswers(t *testing.T) {
 	}
 
 	// invalid scope / missing deck
-	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=nope", nil)
+	rec = mux.do(http.MethodGet, "/api/study/queue?scope=nope", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad scope status = %d", rec.Code)
 	}
-	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck", nil)
+	rec = mux.do(http.MethodGet, "/api/study/queue?scope=deck", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("deck without id status = %d", rec.Code)
 	}
-	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=999", nil)
+	rec = mux.do(http.MethodGet, "/api/study/queue?scope=deck&deck=999", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing deck status = %d", rec.Code)
 	}
 	// choice with too few cards
-	rec = doJSON(t, mux, http.MethodPost, "/api/decks", createDeckReq{Title: "Small", Language: "en"})
+	rec = mux.do(http.MethodPost, "/api/decks", createDeckReq{Title: "Small", Language: "en"})
 	var small deckJSON
 	decodeBody(t, rec, &small)
-	doJSON(t, mux, http.MethodPost, "/api/decks/2/cards", createCardReq{Word: "x", Translation: "у"})
-	rec = doJSON(t, mux, http.MethodGet, "/api/study/queue?scope=deck&deck=2&mode=choice", nil)
+	mux.do(http.MethodPost, "/api/decks/2/cards", createCardReq{Word: "x", Translation: "у"})
+	rec = mux.do(http.MethodGet, "/api/study/queue?scope=deck&deck=2&mode=choice", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("choice with 1 card status = %d, body = %s", rec.Code, rec.Body)
 	}
 
 	// submit a single answer
-	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+	rec = mux.do(http.MethodPost, "/api/study/answers",
 		answerJSON{CardID: q.Cards[0].ID, Result: "correct", Mode: "cards", Direction: "forward", ResponseMS: 900})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answer status = %d, body = %s", rec.Code, rec.Body)
@@ -532,7 +641,7 @@ func TestStudyQueueAndAnswers(t *testing.T) {
 	}
 
 	// submit a batch
-	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers", submitAnswersReq{Answers: []answerJSON{
+	rec = mux.do(http.MethodPost, "/api/study/answers", submitAnswersReq{Answers: []answerJSON{
 		{CardID: q.Cards[1].ID, Result: "incorrect", Mode: "typing", Direction: "reverse"},
 		{CardID: q.Cards[2].ID, Result: "correct", Mode: "choice", Direction: "forward"},
 	}})
@@ -545,19 +654,17 @@ func TestStudyQueueAndAnswers(t *testing.T) {
 	}
 
 	// validation: bad result, missing card, empty body
-	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+	rec = mux.do(http.MethodPost, "/api/study/answers",
 		answerJSON{CardID: 1, Result: "maybe", Mode: "cards", Direction: "forward"})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad result status = %d", rec.Code)
 	}
-	rec = doJSON(t, mux, http.MethodPost, "/api/study/answers",
+	rec = mux.do(http.MethodPost, "/api/study/answers",
 		answerJSON{CardID: 999, Result: "correct", Mode: "cards", Direction: "forward"})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing card status = %d, body = %s", rec.Code, rec.Body)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/study/answers", bytes.NewBufferString(""))
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	rec = mux.doRaw(http.MethodPost, "/api/study/answers", bytes.NewBufferString(""))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("empty body status = %d", rec.Code)
 	}
@@ -567,7 +674,7 @@ func TestStats(t *testing.T) {
 	mux := newTestRouter(t)
 
 	// empty database → zeros, 30 daily points
-	rec := doJSON(t, mux, http.MethodGet, "/api/stats", nil)
+	rec := mux.do(http.MethodGet, "/api/stats", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -603,14 +710,14 @@ func TestStats(t *testing.T) {
 	}
 
 	// one deck, three cards, two answers
-	doJSON(t, mux, http.MethodPost, "/api/decks",
+	mux.do(http.MethodPost, "/api/decks",
 		createDeckReq{Title: "S", Language: "en"})
 	for _, c := range []createCardReq{
 		{Word: "cat", Translation: "кот"},
 		{Word: "dog", Translation: "собака"},
 		{Word: "bird", Translation: "птица"},
 	} {
-		if rec := doJSON(t, mux, http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
+		if rec := mux.do(http.MethodPost, "/api/decks/1/cards", c); rec.Code != http.StatusCreated {
 			t.Fatal(rec.Body)
 		}
 	}
@@ -618,12 +725,12 @@ func TestStats(t *testing.T) {
 		{CardID: 1, Result: "correct", Mode: "cards", Direction: "forward"},
 		{CardID: 2, Result: "incorrect", Mode: "cards", Direction: "forward"},
 	} {
-		if rec := doJSON(t, mux, http.MethodPost, "/api/study/answers", a); rec.Code != http.StatusOK {
+		if rec := mux.do(http.MethodPost, "/api/study/answers", a); rec.Code != http.StatusOK {
 			t.Fatal(rec.Body)
 		}
 	}
 
-	rec = doJSON(t, mux, http.MethodGet, "/api/stats", nil)
+	rec = mux.do(http.MethodGet, "/api/stats", nil)
 	decodeBody(t, rec, &st)
 	if st.Decks != 1 {
 		t.Errorf("decks = %d", st.Decks)
@@ -659,17 +766,17 @@ func TestExportImport(t *testing.T) {
 	mux := newTestRouter(t)
 
 	// seed: deck + 2 cards + one review
-	doJSON(t, mux, http.MethodPost, "/api/decks",
+	mux.do(http.MethodPost, "/api/decks",
 		createDeckReq{Title: "Travel", Language: "en"})
-	doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+	mux.do(http.MethodPost, "/api/decks/1/cards",
 		createCardReq{Word: "cat", Translation: "кот"})
-	doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+	mux.do(http.MethodPost, "/api/decks/1/cards",
 		createCardReq{Word: "dog", Translation: "собака"})
-	doJSON(t, mux, http.MethodPost, "/api/study/answers",
+	mux.do(http.MethodPost, "/api/study/answers",
 		answerJSON{CardID: 1, Result: "correct", Mode: "cards", Direction: "forward"})
 
 	// export
-	rec := doJSON(t, mux, http.MethodGet, "/api/export", nil)
+	rec := mux.do(http.MethodGet, "/api/export", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export status = %d, body = %s", rec.Code, rec.Body)
 	}
@@ -686,7 +793,7 @@ func TestExportImport(t *testing.T) {
 
 	// import into a fresh instance
 	mux2 := newTestRouter(t)
-	rec = doJSON(t, mux2, http.MethodPost, "/api/import?mode=merge",
+	rec = mux2.do(http.MethodPost, "/api/import?mode=merge",
 		json.RawMessage(exportBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("import status = %d, body = %s", rec.Code, rec.Body)
@@ -702,7 +809,7 @@ func TestExportImport(t *testing.T) {
 	}
 
 	// restored instance serves the same data
-	rec = doJSON(t, mux2, http.MethodGet, "/api/decks", nil)
+	rec = mux2.do(http.MethodGet, "/api/decks", nil)
 	var decks struct {
 		Decks []deckJSON `json:"decks"`
 	}
@@ -710,7 +817,7 @@ func TestExportImport(t *testing.T) {
 	if len(decks.Decks) != 1 || decks.Decks[0].CardCount != 2 {
 		t.Errorf("restored decks = %+v", decks.Decks)
 	}
-	rec = doJSON(t, mux2, http.MethodGet, "/api/stats", nil)
+	rec = mux2.do(http.MethodGet, "/api/stats", nil)
 	var st struct {
 		Reviews struct {
 			Total int `json:"total"`
@@ -722,7 +829,7 @@ func TestExportImport(t *testing.T) {
 	}
 
 	// merge again → everything is skipped, nothing breaks
-	rec = doJSON(t, mux2, http.MethodPost, "/api/import?mode=merge",
+	rec = mux2.do(http.MethodPost, "/api/import?mode=merge",
 		json.RawMessage(exportBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second import status = %d, body = %s", rec.Code, rec.Body)
@@ -733,12 +840,12 @@ func TestExportImport(t *testing.T) {
 	}
 
 	// unknown mode and invalid files are rejected
-	rec = doJSON(t, mux, http.MethodPost, "/api/import?mode=weird",
+	rec = mux.do(http.MethodPost, "/api/import?mode=weird",
 		json.RawMessage(exportBody))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad mode status = %d", rec.Code)
 	}
-	rec = doJSON(t, mux, http.MethodPost, "/api/import",
+	rec = mux.do(http.MethodPost, "/api/import",
 		map[string]string{"format": "nope"})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad file status = %d, body = %s", rec.Code, rec.Body)

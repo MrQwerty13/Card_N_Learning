@@ -20,32 +20,46 @@ type Deps struct {
 	Study     *usecase.StudyService
 	Stats     *usecase.StatsService
 	Backup    *usecase.BackupService
-	Clock     port.Clock
+	Auth      *usecase.AuthService
+	// YandexRedirectURI optionally overrides the OAuth callback URL;
+	// empty means "derive from the incoming request".
+	YandexRedirectURI string
+	Clock             port.Clock
 }
 
 type api struct {
-	decks     *usecase.DeckService
-	cards     *usecase.CardService
-	translate *usecase.TranslateService
-	imports   *usecase.ImportService
-	study     *usecase.StudyService
-	stats     *usecase.StatsService
-	backup    *usecase.BackupService
-	clock     port.Clock
+	decks        *usecase.DeckService
+	cards        *usecase.CardService
+	translate    *usecase.TranslateService
+	imports      *usecase.ImportService
+	study        *usecase.StudyService
+	stats        *usecase.StatsService
+	backup       *usecase.BackupService
+	auth         *usecase.AuthService
+	authRedirect string
+	clock        port.Clock
 }
 
 // New builds the HTTP router with all API routes registered.
-func New(deps Deps) *http.ServeMux {
+// The returned handler wraps every /api route (except health and the
+// auth flow) in the session check.
+func New(deps Deps) http.Handler {
 	a := &api{
 		decks: deps.Decks, cards: deps.Cards, translate: deps.Translate,
 		imports: deps.Imports, study: deps.Study, stats: deps.Stats,
-		backup: deps.Backup, clock: deps.Clock,
+		backup: deps.Backup, auth: deps.Auth, authRedirect: deps.YandexRedirectURI,
+		clock: deps.Clock,
 	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+
+	mux.HandleFunc("GET /api/auth/yandex", a.authBegin)
+	mux.HandleFunc("GET /api/auth/callback", a.authCallback)
+	mux.HandleFunc("GET /api/auth/me", a.authMe)
+	mux.HandleFunc("POST /api/auth/logout", a.authLogout)
 
 	mux.HandleFunc("GET /api/decks", a.listDecks)
 	mux.HandleFunc("POST /api/decks", a.createDeck)
@@ -73,10 +87,12 @@ func New(deps Deps) *http.ServeMux {
 	// SPA static files (index.html, style.css, app.js) embedded via web.FS.
 	mux.Handle("/", http.FileServer(http.FS(web.FS)))
 
-	return mux
+	return a.requireSession(mux)
 }
 
 // userID is the single place where the HTTP layer resolves the current user.
+// The session middleware has already validated the cookie and put the id
+// into the request context.
 func userID(r *http.Request) int64 {
 	return auth.CurrentUser(r.Context())
 }

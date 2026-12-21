@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/httpapi"
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/oauth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/sqlite"
 	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/translate"
-	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/config"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
@@ -48,9 +48,17 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	clock := port.SystemClock{}
-	if err := sqlite.NewUserRepo(db).EnsureLocalUser(ctx, auth.LocalUserID, clock.Now()); err != nil {
-		return err
+
+	users := sqlite.NewUserRepo(db)
+	sessions := sqlite.NewSessionRepo(db)
+	var oauthProvider port.OAuthProvider
+	if cfg.YandexClientID != "" && cfg.YandexClientSecret != "" {
+		oauthProvider = oauth.NewYandex(cfg.YandexClientID, cfg.YandexClientSecret)
+	} else {
+		logger.Warn("yandex oauth not configured — login disabled " +
+			"(set YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET)")
 	}
+	authSvc := usecase.NewAuthService(users, sessions, oauthProvider, clock)
 
 	decks := sqlite.NewDeckRepo(db)
 	cards := sqlite.NewCardRepo(db)
@@ -63,14 +71,16 @@ func run(logger *slog.Logger) error {
 	translateSvc := usecase.NewTranslateService(cache, translator, providerName, clock, 0)
 	reviews := sqlite.NewReviewRepo(db)
 	mux := httpapi.New(httpapi.Deps{
-		Decks:     usecase.NewDeckService(decks, cards, clock),
-		Cards:     usecase.NewCardService(decks, cards, clock),
-		Translate: translateSvc,
-		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
-		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
-		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
-		Backup:    usecase.NewBackupService(decks, cards, reviews, clock),
-		Clock:     clock,
+		Decks:             usecase.NewDeckService(decks, cards, clock),
+		Cards:             usecase.NewCardService(decks, cards, clock),
+		Translate:         translateSvc,
+		Imports:           usecase.NewImportService(decks, cards, translateSvc, clock),
+		Study:             usecase.NewStudyService(decks, cards, reviews, clock),
+		Stats:             usecase.NewStatsService(decks, cards, reviews, clock),
+		Backup:            usecase.NewBackupService(decks, cards, reviews, clock),
+		Auth:              authSvc,
+		YandexRedirectURI: cfg.YandexRedirectURI,
+		Clock:             clock,
 	})
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

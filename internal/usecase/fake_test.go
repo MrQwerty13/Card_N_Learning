@@ -393,3 +393,143 @@ func (f *fakeReviews) Since(_ context.Context, userID int64, since time.Time) ([
 }
 
 var _ port.ReviewRepository = (*fakeReviews)(nil)
+
+// fakeUsers is an in-memory port.UserRepository mirroring the claim rules.
+type fakeUsers struct {
+	mu     sync.Mutex
+	nextID int64
+	users  map[int64]domain.User
+}
+
+func newFakeUsers() *fakeUsers {
+	return &fakeUsers{nextID: 1, users: map[int64]domain.User{}}
+}
+
+func (f *fakeUsers) EnsureLocalUser(_ context.Context, id int64, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.users[id]; !ok {
+		f.users[id] = domain.User{ID: id, CreatedAt: now}
+		if id >= f.nextID {
+			f.nextID = id + 1
+		}
+	}
+	return nil
+}
+
+func (f *fakeUsers) GetByYandexID(_ context.Context, yandexID string) (domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.YandexID == yandexID {
+			return u, nil
+		}
+	}
+	return domain.User{}, domain.ErrNotFound
+}
+
+func (f *fakeUsers) GetByID(_ context.Context, id int64) (domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return domain.User{}, domain.ErrNotFound
+	}
+	return u, nil
+}
+
+func (f *fakeUsers) UpsertOAuth(_ context.Context, p port.OAuthProfile, now time.Time) (domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.YandexID == p.ID {
+			u.Login, u.DisplayName, u.Email, u.LastLoginAt = p.Login, p.DisplayName, p.Email, now
+			f.users[u.ID] = u
+			return u, nil
+		}
+	}
+	if legacy, ok := f.users[1]; ok && legacy.YandexID == "" {
+		legacy.YandexID, legacy.Login = p.ID, p.Login
+		legacy.DisplayName, legacy.Email = p.DisplayName, p.Email
+		legacy.LastLoginAt = now
+		f.users[1] = legacy
+		return legacy, nil
+	}
+	id := f.nextID
+	f.nextID++
+	u := domain.User{
+		ID: id, YandexID: p.ID, Login: p.Login, DisplayName: p.DisplayName,
+		Email: p.Email, CreatedAt: now, LastLoginAt: now,
+	}
+	f.users[id] = u
+	return u, nil
+}
+
+// fakeSessions is an in-memory port.SessionRepository.
+type fakeSessions struct {
+	mu       sync.Mutex
+	sessions map[string]domain.Session
+}
+
+func newFakeSessions() *fakeSessions {
+	return &fakeSessions{sessions: map[string]domain.Session{}}
+}
+
+func (f *fakeSessions) Create(_ context.Context, s domain.Session) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessions[s.TokenHash] = s
+	return nil
+}
+
+func (f *fakeSessions) Get(_ context.Context, tokenHash string) (domain.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sessions[tokenHash]
+	if !ok {
+		return domain.Session{}, domain.ErrNotFound
+	}
+	return s, nil
+}
+
+func (f *fakeSessions) Delete(_ context.Context, tokenHash string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.sessions[tokenHash]; !ok {
+		return domain.ErrNotFound
+	}
+	delete(f.sessions, tokenHash)
+	return nil
+}
+
+func (f *fakeSessions) DeleteExpired(_ context.Context, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for h, s := range f.sessions {
+		if !s.ExpiresAt.After(now) {
+			delete(f.sessions, h)
+		}
+	}
+	return nil
+}
+
+// fakeOAuth is a stub port.OAuthProvider for auth tests.
+type fakeOAuth struct {
+	profile     port.OAuthProfile
+	exchangeErr error
+}
+
+func (f *fakeOAuth) AuthURL(state, redirectURI string) string {
+	return "https://oauth.yandex.ru/authorize?state=" + state + "&redirect_uri=" + redirectURI
+}
+
+func (f *fakeOAuth) Exchange(_ context.Context, code, _ string) (string, error) {
+	if f.exchangeErr != nil {
+		return "", f.exchangeErr
+	}
+	return "token-" + code, nil
+}
+
+func (f *fakeOAuth) Profile(_ context.Context, _ string) (port.OAuthProfile, error) {
+	return f.profile, nil
+}

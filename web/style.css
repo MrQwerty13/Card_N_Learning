@@ -57,6 +57,16 @@ body {
 }
 .topbar nav a:hover { background: var(--navy); color: var(--white); }
 
+/* --- auth (header user box, login page) --- */
+.authbox { display: flex; align-items: center; gap: 10px; }
+.authbox .who { color: var(--silver); font-size: 14px; }
+body.anon nav { visibility: hidden; }
+.login-wrap { display: flex; justify-content: center; padding-top: 8vh; }
+.login-card { width: min(430px, 100%); text-align: center; }
+.login-card .muted { margin-bottom: 18px; }
+.login-card .error-box { text-align: left; margin-bottom: 14px; }
+.login-btn { display: inline-block; margin-top: 6px; }
+
 .app {
   max-width: 960px;
   margin: 0 auto;

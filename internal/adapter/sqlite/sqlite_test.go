@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/domain"
+	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 )
 
 func openTestDB(t *testing.T) *sql.DB {
@@ -35,7 +37,7 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	for _, table := range []string{"users", "decks", "cards", "reviews", "translation_cache", "schema_migrations"} {
+	for _, table := range []string{"users", "decks", "cards", "reviews", "translation_cache", "sessions", "schema_migrations"} {
 		var n int
 		err := db.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n)
@@ -44,8 +46,94 @@ func TestMigrateIdempotent(t *testing.T) {
 		}
 	}
 	var count int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 1 {
-		t.Errorf("migrations applied = %d, err = %v", count, err)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	files, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != len(files) {
+		t.Errorf("migrations applied = %d, want %d", count, len(files))
+	}
+}
+
+func TestUpsertOAuthClaimAndProfiles(t *testing.T) {
+	db := openTestDB(t) // seeds legacy user id 1 (yandex_id NULL)
+	ctx := context.Background()
+	repo := NewUserRepo(db)
+	now := time.Now().UTC()
+
+	// First login claims the legacy user.
+	u, err := repo.UpsertOAuth(ctx, port.OAuthProfile{
+		ID: "y-1", Login: "owner", DisplayName: "Владелец", Email: "o@ya.ru",
+	}, now)
+	if err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+	if u.ID != 1 || u.YandexID != "y-1" || u.Login != "owner" {
+		t.Fatalf("claimed user = %+v", u)
+	}
+
+	// Re-login refreshes the profile in place.
+	u2, err := repo.UpsertOAuth(ctx, port.OAuthProfile{
+		ID: "y-1", Login: "owner-renamed", DisplayName: "Вл.", Email: "o@ya.ru",
+	}, now.Add(time.Hour))
+	if err != nil || u2.ID != 1 || u2.Login != "owner-renamed" {
+		t.Fatalf("relogin = %+v, %v", u2, err)
+	}
+
+	// A distinct identity becomes a new user.
+	u3, err := repo.UpsertOAuth(ctx, port.OAuthProfile{ID: "y-2", Login: "guest"}, now)
+	if err != nil || u3.ID == 1 || u3.YandexID != "y-2" {
+		t.Fatalf("second user = %+v, %v", u3, err)
+	}
+	if _, err := repo.GetByYandexID(ctx, "y-2"); err != nil {
+		t.Errorf("GetByYandexID: %v", err)
+	}
+	if _, err := repo.GetByID(ctx, 999); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing user err = %v", err)
+	}
+}
+
+func TestSessionRepoLifecycle(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	repo := NewSessionRepo(db)
+	now := time.Now().UTC()
+	s := domain.Session{
+		TokenHash: "hash-1", UserID: 1,
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := repo.Get(ctx, "hash-1")
+	if err != nil || got.UserID != 1 || !got.ExpiresAt.Equal(s.ExpiresAt) {
+		t.Fatalf("Get = %+v, %v", got, err)
+	}
+	if _, err := repo.Get(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing session err = %v", err)
+	}
+	// Expired sessions are swept; live ones stay.
+	live := domain.Session{TokenHash: "hash-2", UserID: 1, CreatedAt: now, ExpiresAt: now.Add(2 * time.Hour)}
+	if err := repo.Create(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteExpired(ctx, now.Add(time.Hour)); err != nil {
+		t.Fatalf("DeleteExpired: %v", err)
+	}
+	if _, err := repo.Get(ctx, "hash-1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("expired session still present")
+	}
+	if _, err := repo.Get(ctx, "hash-2"); err != nil {
+		t.Errorf("live session removed: %v", err)
+	}
+	if err := repo.Delete(ctx, "hash-2"); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+	if err := repo.Delete(ctx, "hash-2"); err != nil {
+		t.Errorf("second Delete err = %v", err)
 	}
 }
 

@@ -38,6 +38,12 @@ async function api(path, options = {}) {
   const res = await fetch(path, opts);
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
+  if (res.status === 401) {
+    session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+    renderAuth();
+    if (location.hash !== "#/login") location.hash = "#/login";
+    throw new ApiError(401, "unauthorized", "Требуется вход");
+  }
   if (!res.ok) {
     const e = (data && data.error) || {};
     throw new ApiError(res.status, e.code || "internal", e.message || "Ошибка " + res.status);
@@ -108,6 +114,79 @@ function radio(name, value, label, checked = false) {
   return { input, node: h("label", { class: "check" }, input, label) };
 }
 
+/* ---------- auth (Yandex only) ---------- */
+
+let session = { checked: false, loggedIn: false, user: null, configured: true };
+
+async function loadSession() {
+  try {
+    const d = await api("/api/auth/me");
+    session = {
+      checked: true,
+      loggedIn: !!d.logged_in,
+      user: d.user || null,
+      configured: d.oauth_configured !== false,
+    };
+  } catch {
+    session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+  }
+  renderAuth();
+}
+
+function renderAuth() {
+  const box = document.getElementById("authbox");
+  if (!box) return;
+  box.replaceChildren();
+  document.body.classList.toggle("anon", session.checked && !session.loggedIn);
+  if (!session.checked) return;
+  if (session.loggedIn) {
+    const name = (session.user && (session.user.display_name || session.user.login)) || "";
+    box.append(
+      h("span", { class: "who", text: name }),
+      h("button", { class: "btn btn-sm", text: "Выйти", onclick: logout }),
+    );
+  } else {
+    box.append(h("a", { class: "btn btn-sm btn-primary", href: "#/login", text: "Войти" }));
+  }
+}
+
+async function logout() {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch { /* already out */ }
+  session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+  renderAuth();
+  location.hash = "#/login";
+}
+
+const LOGIN_ERRORS = {
+  state: "Сессия входа истекла — начните вход заново.",
+  provider: "Яндекс сейчас недоступен, повторите попытку позже.",
+  login: "Не удалось войти через Яндекс.",
+};
+
+async function viewLogin(root) {
+  if (!session.checked) await loadSession();
+  if (session.loggedIn) {
+    location.hash = "#/decks";
+    return;
+  }
+  const err = parseHash().params.get("error");
+  root.append(h("div", { class: "login-wrap" },
+    h("div", { class: "panel login-card" },
+      h("h1", { style: "margin-top:0", text: "Вход" }),
+      h("p", { class: "muted", text: "Вход в Cards_N_Learning — только через Яндекс." }),
+      err ? h("div", { class: "error-box", text: LOGIN_ERRORS[err] || LOGIN_ERRORS.login }) : null,
+      !session.configured
+        ? h("div", { class: "error-box",
+            text: "Вход не настроен на сервере: задайте YANDEX_CLIENT_ID и YANDEX_CLIENT_SECRET в файле .env." })
+        : null,
+      h("a", {
+        class: "btn btn-primary btn-lg login-btn",
+        href: "/api/auth/yandex",
+        text: "Войти через Яндекс",
+        style: session.configured ? "" : "pointer-events:none;opacity:.5",
+      }))));
+}
+
 /* ---------- router ---------- */
 
 let activeSession = null;
@@ -126,6 +205,15 @@ async function route() {
   const app = document.getElementById("app");
   app.replaceChildren();
   const { parts, params } = parseHash();
+  if (parts[0] === "login") {
+    await viewLogin(app);
+    return;
+  }
+  if (!session.checked) await loadSession();
+  if (!session.loggedIn) {
+    if (location.hash !== "#/login") location.hash = "#/login"; // re-enters route()
+    return;
+  }
   try {
     if (parts[0] === "decks" && parts[1]) await viewDeck(app, Number(parts[1]));
     else if (parts[0] === "study") await viewStudy(app, params);

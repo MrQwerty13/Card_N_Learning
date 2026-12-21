@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func testRouter() *http.ServeMux {
+func testRouter() http.Handler {
 	return New(Deps{})
 }
 
@@ -26,15 +26,20 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-func TestUnknownAPINotFound(t *testing.T) {
+func TestUnknownAPIRequiresLogin(t *testing.T) {
 	mux := testRouter()
 
+	// Unauthenticated requests never reach the router: any /api path that
+	// is not health or the auth flow answers 401 (no route probing).
 	req := httptest.NewRequest(http.MethodGet, "/api/nope", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", rec.Code)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"unauthorized"`) {
+		t.Errorf("body = %q", body)
 	}
 }
 

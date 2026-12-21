@@ -15,6 +15,9 @@ services:
       # Локальные даты в статистике/серии дней (см. TZ в .env).
       TZ: ${TZ:-UTC}
       TRANSLATE_PROVIDER: ${TRANSLATE_PROVIDER:-mymemory}
+      YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
+      YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
+      YANDEX_REDIRECT_URI: ${YANDEX_REDIRECT_URI:-}
     volumes:
       - cards-data:/data
     restart: unless-stopped
