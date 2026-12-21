@@ -885,10 +885,11 @@ async function viewStats(root) {
     h("h1", { text: "Статистика" }),
     h("div", { class: "muted", text: "Ваш прогресс в цифрах" }));
 
-  const metric = (value, label) => h("div", { class: "metric" },
+  const metric = (value, label, title) => h("div", { class: "metric", title: title || "" },
     h("div", { class: "metric-value", text: String(value) }),
     h("div", { class: "metric-label", text: label }));
   root.append(h("div", { class: "metrics" },
+    metric(st.rating, "рейтинг", "5 баллов за выученное слово, 1 — за слово в процессе, новое = 0"),
     metric(st.cards.total, "карточек"),
     metric(st.due, "к повторению"),
     metric(st.cards.mastered, "выучено"),

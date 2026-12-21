@@ -47,6 +47,7 @@ func (s *StatsService) Get(ctx context.Context, userID int64) (domain.Stats, err
 	var st domain.Stats
 	st.Decks = len(deckList)
 	st.Cards.Total = len(cards)
+	st.Rating = domain.RatingOf(cards)
 	for _, c := range cards {
 		switch c.Status {
 		case domain.StatusNew:

@@ -581,6 +581,7 @@ func TestStats(t *testing.T) {
 		} `json:"cards"`
 		Boxes   []int `json:"boxes"`
 		Due     int   `json:"due"`
+		Rating  int   `json:"rating"`
 		Reviews struct {
 			Total      int     `json:"total"`
 			Correct    int     `json:"correct"`
@@ -594,7 +595,7 @@ func TestStats(t *testing.T) {
 		} `json:"reviews"`
 	}
 	decodeBody(t, rec, &st)
-	if st.Decks != 0 || st.Cards.Total != 0 || st.Due != 0 {
+	if st.Decks != 0 || st.Cards.Total != 0 || st.Due != 0 || st.Rating != 0 {
 		t.Errorf("empty stats = %+v", st)
 	}
 	if len(st.Boxes) != 5 || len(st.Reviews.Daily) != 30 {
@@ -637,6 +638,10 @@ func TestStats(t *testing.T) {
 	}
 	if st.Due != 1 {
 		t.Errorf("due = %d, want 1", st.Due)
+	}
+	// rating: two learning cards, the untouched new one is free
+	if st.Rating != 2 {
+		t.Errorf("rating = %d, want 2", st.Rating)
 	}
 	if st.Reviews.Total != 2 || st.Reviews.Correct != 1 || st.Reviews.Accuracy != 50 {
 		t.Errorf("reviews = %+v", st.Reviews)

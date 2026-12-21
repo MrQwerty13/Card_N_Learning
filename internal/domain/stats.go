@@ -6,6 +6,7 @@ type Stats struct {
 	Cards   CardStats
 	Boxes   [MaxBox]int // cards per Leitner box, index 0 = box 1
 	Due     int
+	Rating  int // gamification points (see RatingOf)
 	Reviews ReviewStats
 }
 

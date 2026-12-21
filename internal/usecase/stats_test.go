@@ -22,8 +22,8 @@ func TestStatsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if st.Decks != 0 || st.Cards.Total != 0 || st.Due != 0 {
-		t.Errorf("empty counts = %+v", st)
+	if st.Decks != 0 || st.Cards.Total != 0 || st.Due != 0 || st.Rating != 0 {
+		t.Errorf("empty stats = %+v", st)
 	}
 	if st.Reviews.Total != 0 || st.Reviews.Accuracy != 0 || st.Reviews.StreakDays != 0 {
 		t.Errorf("empty reviews = %+v", st.Reviews)
@@ -108,6 +108,11 @@ func TestStatsAggregation(t *testing.T) {
 	}
 	if st.Due != 1 {
 		t.Errorf("due = %d, want 1", st.Due)
+	}
+
+	// rating: 1 learning + 1 mastered, new cards are free (spec 1.2#3)
+	if want := domain.RatingLearning + domain.RatingMastered; st.Rating != want {
+		t.Errorf("rating = %d, want %d", st.Rating, want)
 	}
 
 	if st.Reviews.Total != 5 || st.Reviews.Correct != 4 {

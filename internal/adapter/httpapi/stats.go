@@ -32,6 +32,7 @@ type statsJSON struct {
 	Cards   cardStatsJSON   `json:"cards"`
 	Boxes   []int           `json:"boxes"`
 	Due     int             `json:"due"`
+	Rating  int             `json:"rating"`
 	Reviews reviewStatsJSON `json:"reviews"`
 }
 
@@ -48,8 +49,9 @@ func toStatsJSON(st domain.Stats) statsJSON {
 			Total: st.Cards.Total, New: st.Cards.New,
 			Learning: st.Cards.Learning, Mastered: st.Cards.Mastered,
 		},
-		Boxes: boxes,
-		Due:   st.Due,
+		Boxes:  boxes,
+		Due:    st.Due,
+		Rating: st.Rating,
 		Reviews: reviewStatsJSON{
 			Total: st.Reviews.Total, Correct: st.Reviews.Correct,
 			Accuracy: st.Reviews.Accuracy, StreakDays: st.Reviews.StreakDays,
