@@ -108,9 +108,11 @@ func (a *api) authLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// redirectURI is where Yandex sends the user back: an explicit override
-// from config, or derived from the incoming request so any host:port the
-// instance is reached on just works.
+// redirectURI is where Yandex sends the user back. Priority: an explicit
+// override from config (required behind proxies that rewrite Host), then
+// forwarded headers from the tunnel/reverse proxy (the public host only
+// exists there behind Probross), then the request's own Host so any
+// host:port the instance is reached on just works.
 func (a *api) redirectURI(r *http.Request) string {
 	if a.authRedirect != "" {
 		return a.authRedirect
@@ -119,11 +121,24 @@ func (a *api) redirectURI(r *http.Request) string {
 	if isHTTPS(r) {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host + "/api/auth/callback"
+	host := r.Host
+	if fwd := forwardedValue(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		host = fwd
+	}
+	return scheme + "://" + host + "/api/auth/callback"
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	return r.TLS != nil || forwardedValue(r.Header.Get("X-Forwarded-Proto")) == "https"
+}
+
+// forwardedValue picks the first entry of a possibly comma-separated
+// X-Forwarded-* header (proxy chain), trimmed.
+func forwardedValue(v string) string {
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
 }
 
 // oauthErrorTag maps login failures to a short code for the login page.

@@ -151,3 +151,26 @@ func TestUserIsolation(t *testing.T) {
 		t.Errorf("A lost its decks: %s", rec.Body)
 	}
 }
+
+func TestAuthRedirectBehindProxy(t *testing.T) {
+	env := newTestRouter(t)
+
+	// Probross-style tunnel: public HTTPS host arrives only in forwarded
+	// headers, and Proto may be a proxy chain ("https, http").
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil)
+	req.Header.Set("X-Forwarded-Proto", "https, http")
+	req.Header.Set("X-Forwarded-Host", "demo.probross.ru")
+	rec := env.serveRaw(req)
+	loc := rec.Header().Get("Location")
+	const want = "redirect_uri=https%3A%2F%2Fdemo.probross.ru%2Fapi%2Fauth%2Fcallback"
+	if !strings.Contains(loc, want) {
+		t.Errorf("Location = %q, want %q inside", loc, want)
+	}
+
+	// A direct request keeps the plain-http callback on its own Host.
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil)
+	rec = env.serveRaw(req)
+	if loc = rec.Header().Get("Location"); !strings.Contains(loc, "redirect_uri=http%3A%2F%2Fexample.com%2Fapi%2Fauth%2Fcallback") {
+		t.Errorf("direct Location = %q", loc)
+	}
+}
