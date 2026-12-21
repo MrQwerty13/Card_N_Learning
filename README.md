@@ -17,6 +17,26 @@ make check        # vet + тесты + тесты с -race
 make backup       # копия БД с меткой времени в backups/
 ```
 
+## Docker
+
+```bash
+make docker-up     # docker compose up --build -d → http://127.0.0.1:8080
+make docker-down   # остановить
+# или вручную:
+make docker-build
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -v cards-data:/data cards-n-learning   # volume: cards-data
+```
+
+- Данные (SQLite) живут в named volume проекта (`card_n_learning_cards-data`
+  → `/data/app.db`); `docker compose down` volume не трогает.
+  Бэкап на хост:
+  `docker compose up -d && docker compose cp cards:/data/app.db ./backups/app.db`.
+- Внутри контейнера `HOST=0.0.0.0` (иначе порт недостижим), но публикация
+  идёт **только на `127.0.0.1`** — приложение без входа, наружу не открывать.
+- Часовой пояс для локальных дат статистики: `TZ=Europe/Moscow make docker-up`
+  (по умолчанию UTC).
+
 ## Конфигурация
 
 | Переменная | По умолчанию | Описание |

@@ -1,0 +1,14 @@
+.git
+.gitignore
+.DS_Store
+.obsidian/
+bin/
+data/
+backups/
+docs/
+*.md
+.env
+__pycache__/
+.venv/
+Dockerfile
+docker-compose.yml
