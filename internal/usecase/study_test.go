@@ -24,6 +24,13 @@ func newStudyEnv(t *testing.T) *studyEnv {
 	cards := newFakeCards()
 	reviews := newFakeReviews()
 	clock := &fakeClock{t: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	// Mirror the SQLite ON DELETE CASCADE chain: deck → cards → reviews.
+	decks.onDelete = func(userID, deckID int64) {
+		_ = cards.DeleteByDeck(context.Background(), userID, deckID)
+	}
+	cards.onCardDeleted = func(cardID int64) {
+		reviews.removeForCard(cardID)
+	}
 	return &studyEnv{
 		svc:     NewStudyService(decks, cards, reviews, clock),
 		deckSvc: NewDeckService(decks, cards, clock),

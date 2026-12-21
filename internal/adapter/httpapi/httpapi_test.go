@@ -53,6 +53,7 @@ func newTestRouterWithProvider(t *testing.T, provider string) *http.ServeMux {
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
 		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
 		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
+		Backup:    usecase.NewBackupService(decks, cards, reviews, clock),
 		Clock:     clock,
 	})
 }
@@ -646,5 +647,95 @@ func TestStats(t *testing.T) {
 	today := st.Reviews.Daily[len(st.Reviews.Daily)-1]
 	if today.Total != 2 || today.Correct != 1 {
 		t.Errorf("today = %+v, want 2/1", today)
+	}
+}
+
+func TestExportImport(t *testing.T) {
+	mux := newTestRouter(t)
+
+	// seed: deck + 2 cards + one review
+	doJSON(t, mux, http.MethodPost, "/api/decks",
+		createDeckReq{Title: "Travel", Language: "en"})
+	doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+		createCardReq{Word: "cat", Translation: "кот"})
+	doJSON(t, mux, http.MethodPost, "/api/decks/1/cards",
+		createCardReq{Word: "dog", Translation: "собака"})
+	doJSON(t, mux, http.MethodPost, "/api/study/answers",
+		answerJSON{CardID: 1, Result: "correct", Mode: "cards", Direction: "forward"})
+
+	// export
+	rec := doJSON(t, mux, http.MethodGet, "/api/export", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "cards_n_learning_") {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	exportBody := rec.Body.Bytes()
+	if !strings.Contains(string(exportBody), `"format":"cards_n_learning"`) {
+		t.Fatalf("export body = %s", exportBody)
+	}
+	if !strings.Contains(string(exportBody), `"reviews"`) {
+		t.Errorf("export must contain review history")
+	}
+
+	// import into a fresh instance
+	mux2 := newTestRouter(t)
+	rec = doJSON(t, mux2, http.MethodPost, "/api/import?mode=merge",
+		json.RawMessage(exportBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var res struct {
+		DecksCreated    int `json:"decks_created"`
+		CardsCreated    int `json:"cards_created"`
+		ReviewsImported int `json:"reviews_imported"`
+	}
+	decodeBody(t, rec, &res)
+	if res.DecksCreated != 1 || res.CardsCreated != 2 || res.ReviewsImported != 1 {
+		t.Fatalf("import result = %+v", res)
+	}
+
+	// restored instance serves the same data
+	rec = doJSON(t, mux2, http.MethodGet, "/api/decks", nil)
+	var decks struct {
+		Decks []deckJSON `json:"decks"`
+	}
+	decodeBody(t, rec, &decks)
+	if len(decks.Decks) != 1 || decks.Decks[0].CardCount != 2 {
+		t.Errorf("restored decks = %+v", decks.Decks)
+	}
+	rec = doJSON(t, mux2, http.MethodGet, "/api/stats", nil)
+	var st struct {
+		Reviews struct {
+			Total int `json:"total"`
+		} `json:"reviews"`
+	}
+	decodeBody(t, rec, &st)
+	if st.Reviews.Total != 1 {
+		t.Errorf("restored reviews = %d, want 1", st.Reviews.Total)
+	}
+
+	// merge again → everything is skipped, nothing breaks
+	rec = doJSON(t, mux2, http.MethodPost, "/api/import?mode=merge",
+		json.RawMessage(exportBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second import status = %d, body = %s", rec.Code, rec.Body)
+	}
+	decodeBody(t, rec, &res)
+	if res.DecksCreated != 0 || res.CardsCreated != 0 || res.ReviewsImported != 0 {
+		t.Errorf("second import result = %+v, want all zeros", res)
+	}
+
+	// unknown mode and invalid files are rejected
+	rec = doJSON(t, mux, http.MethodPost, "/api/import?mode=weird",
+		json.RawMessage(exportBody))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad mode status = %d", rec.Code)
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/api/import",
+		map[string]string{"format": "nope"})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad file status = %d, body = %s", rec.Code, rec.Body)
 	}
 }

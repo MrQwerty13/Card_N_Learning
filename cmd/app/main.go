@@ -69,6 +69,7 @@ func run(logger *slog.Logger) error {
 		Imports:   usecase.NewImportService(decks, cards, translateSvc, clock),
 		Study:     usecase.NewStudyService(decks, cards, reviews, clock),
 		Stats:     usecase.NewStatsService(decks, cards, reviews, clock),
+		Backup:    usecase.NewBackupService(decks, cards, reviews, clock),
 		Clock:     clock,
 	})
 	srv := &http.Server{

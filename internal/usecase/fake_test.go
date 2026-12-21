@@ -31,9 +31,10 @@ func (c *fakeClock) advance(d time.Duration) {
 
 // fakeDecks is an in-memory port.DeckRepository.
 type fakeDecks struct {
-	mu     sync.Mutex
-	nextID int64
-	decks  map[int64]domain.Deck
+	mu       sync.Mutex
+	nextID   int64
+	decks    map[int64]domain.Deck
+	onDelete func(userID, deckID int64) // mirrors ON DELETE CASCADE
 }
 
 func newFakeDecks() *fakeDecks {
@@ -89,20 +90,26 @@ func (f *fakeDecks) Update(_ context.Context, userID, deckID int64, upd domain.D
 
 func (f *fakeDecks) Delete(_ context.Context, userID, deckID int64) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	d, ok := f.decks[deckID]
 	if !ok || d.UserID != userID {
+		f.mu.Unlock()
 		return domain.ErrNotFound
 	}
 	delete(f.decks, deckID)
+	hook := f.onDelete
+	f.mu.Unlock()
+	if hook != nil {
+		hook(userID, deckID)
+	}
 	return nil
 }
 
 // fakeCards is an in-memory port.CardRepository.
 type fakeCards struct {
-	mu     sync.Mutex
-	nextID int64
-	cards  map[int64]domain.Card
+	mu            sync.Mutex
+	nextID        int64
+	cards         map[int64]domain.Card
+	onCardDeleted func(cardID int64) // mirrors ON DELETE CASCADE to reviews
 }
 
 func newFakeCards() *fakeCards {
@@ -269,21 +276,34 @@ func (f *fakeCards) UpdateSchedule(_ context.Context, userID, cardID int64, s do
 
 func (f *fakeCards) Delete(_ context.Context, userID, cardID int64) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	c, ok := f.cards[cardID]
 	if !ok || c.UserID != userID {
+		f.mu.Unlock()
 		return domain.ErrNotFound
 	}
 	delete(f.cards, cardID)
+	hook := f.onCardDeleted
+	f.mu.Unlock()
+	if hook != nil {
+		hook(cardID)
+	}
 	return nil
 }
 
 func (f *fakeCards) DeleteByDeck(_ context.Context, userID, deckID int64) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	var removed []int64
 	for id, c := range f.cards {
 		if c.UserID == userID && c.DeckID == deckID {
 			delete(f.cards, id)
+			removed = append(removed, id)
+		}
+	}
+	hook := f.onCardDeleted
+	f.mu.Unlock()
+	if hook != nil {
+		for _, id := range removed {
+			hook(id)
 		}
 	}
 	return nil
@@ -322,6 +342,16 @@ func (f *fakeReviews) AddBatch(_ context.Context, reviews []domain.Review) error
 		}
 	}
 	return nil
+}
+
+func (f *fakeReviews) removeForCard(cardID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, r := range f.reviews {
+		if r.CardID == cardID {
+			delete(f.reviews, id)
+		}
+	}
 }
 
 func (f *fakeReviews) all() []domain.Review {

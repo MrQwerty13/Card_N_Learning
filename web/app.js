@@ -28,7 +28,10 @@ class ApiError extends Error {
 
 async function api(path, options = {}) {
   const opts = { method: options.method || "GET" };
-  if (options.body !== undefined) {
+  if (options.rawBody !== undefined) {
+    opts.headers = { "Content-Type": "application/json" };
+    opts.body = options.rawBody;
+  } else if (options.body !== undefined) {
     opts.headers = { "Content-Type": "application/json" };
     opts.body = JSON.stringify(options.body);
   }
@@ -162,11 +165,85 @@ async function viewDecks(root) {
 
   if (!decks.length) {
     root.append(h("div", { class: "empty", text: "Пока нет стопок — создайте первую." }));
+    root.append(dataPanel());
     return;
   }
   const grid = h("div", { class: "deck-grid" });
   for (const d of decks) grid.append(deckCard(d));
   root.append(grid);
+  root.append(dataPanel());
+}
+
+// Export/import of the whole vocabulary as a JSON backup file.
+function dataPanel() {
+  const fileInput = h("input", { type: "file", accept: ".json,application/json" });
+  const modeMerge = radio("importmode", "merge", "Добавить к имеющимся", true);
+  const modeReplace = radio("importmode", "replace", "Заменить всё", false);
+
+  const exportBtn = h("button", {
+    class: "btn", text: "Скачать экспорт (JSON)",
+    onclick: async () => {
+      exportBtn.disabled = true;
+      try {
+        const res = await fetch("/api/export");
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new ApiError(res.status, "internal",
+            (data && data.error && data.error.message) || "Ошибка экспорта");
+        }
+        const blob = await res.blob();
+        const cd = res.headers.get("Content-Disposition") || "";
+        const match = cd.match(/filename="?([^";]+)"?/);
+        const name = match ? match[1] : "cards_n_learning.json";
+        const url = URL.createObjectURL(blob);
+        const a = h("a", { href: url, download: name });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        toast("Файл экспорта сохранён");
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        exportBtn.disabled = false;
+      }
+    },
+  });
+
+  const importBtn = h("button", {
+    class: "btn btn-primary", text: "Импортировать",
+    onclick: async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) { toast("Выберите файл экспорта", true); return; }
+      const mode = modeReplace.input.checked ? "replace" : "merge";
+      if (mode === "replace" &&
+        !confirm("Заменить ВСЕ текущие стопки, карточки и историю данными из файла? Исчезнет всё, что есть сейчас.")) {
+        return;
+      }
+      importBtn.disabled = true;
+      try {
+        const text = await file.text();
+        const res = await api(`/api/import?mode=${mode}`, { method: "POST", rawBody: text });
+        toast(`Импорт готов: стопок +${res.decks_created} (объединено ${res.decks_merged}), ` +
+          `карточек +${res.cards_created} (пропущено дубликатов: ${res.cards_skipped}), ` +
+          `ответов: ${res.reviews_imported}`);
+        fileInput.value = "";
+        route();
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        importBtn.disabled = false;
+      }
+    },
+  });
+
+  return h("div", { class: "panel", style: "margin-top:24px" },
+    h("h2", { style: "margin-top:0", text: "Данные" }),
+    h("div", { class: "muted", style: "margin-bottom:10px",
+      text: "Экспорт сохраняет стопки, карточки с расписанием Лейтнера и историю ответов. Импорт объединяет с текущими данными или заменяет их целиком." }),
+    h("div", { class: "row" }, exportBtn),
+    h("div", { class: "row", style: "margin-top:14px" },
+      fileInput, modeMerge.node, modeReplace.node, importBtn));
 }
 
 function deckCard(d) {

@@ -78,7 +78,7 @@ func (r *CardRepo) CreateBatch(ctx context.Context, cards []domain.Card) error {
 	}
 	for i := range cards {
 		c := &cards[i]
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			INSERT INTO cards (user_id, deck_id, word, word_norm, translation,
 				example, note, status, box, next_review_at, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -88,6 +88,10 @@ func (r *CardRepo) CreateBatch(ctx context.Context, cards []domain.Card) error {
 		if err != nil {
 			tx.Rollback()
 			return mapErr(err)
+		}
+		if c.ID, err = res.LastInsertId(); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("sqlite: card last id: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
