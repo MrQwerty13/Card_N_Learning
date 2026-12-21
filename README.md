@@ -5,14 +5,14 @@
 > **⚠️ Предупреждение:** приложение защищено входом **только через Яндекс**
 > (без `YANDEX_CLIENT_ID`/`YANDEX_CLIENT_SECRET` экран входа покажет, что
 > вход не настроен). Адрес и порт задаются в **`.env`** (по умолчанию —
-> только `127.0.0.1:8080`): при `HOST=0.0.0.0` (или IP машины) порт
+> только `127.0.0.1:3000`): при `HOST=0.0.0.0` (или IP машины) порт
 > виден всей сети — входят только пользователи с валидной сессией Яндекс,
 > но **не выкладывайте адрес в публичный доступ без необходимости**.
 
 ## Запуск
 
 ```bash
-make run          # go run ./cmd/app (учитывает .env) → http://127.0.0.1:8080
+make run          # go run ./cmd/app (учитывает .env) → http://127.0.0.1:3000
 make build        # бинарник в bin/cards
 make test         # тесты
 make check        # vet + тесты + тесты с -race
@@ -28,20 +28,20 @@ make docker-up     # docker compose up --build -d (учитывает .env)
 make docker-down   # остановить
 # или вручную:
 make docker-build
-docker run --rm -p 127.0.0.1:8080:8080 \
+docker run --rm -p 127.0.0.1:3000:3000 \
   -v cards-data:/data cards-n-learning   # volume: cards-data
 ```
 
 - **Адрес и порт — в `.env`** (`HOST` = IP, `PORT` = порт): docker compose
   читает его сам, `make run` тоже. Пример для сервера: `HOST=0.0.0.0`,
-  `PORT=8080` → после `make docker-up` приложение слушает все интерфейсы.
+  `PORT=3000` → после `make docker-up` приложение слушает все интерфейсы.
   Значение `HOST` может быть и конкретным IP (`192.168.1.5`) — публикация
   пойдёт только на этот адрес.
 - Данные (SQLite) живут в named volume проекта (`card_n_learning_cards-data`
   → `/data/app.db`); `docker compose down` volume не трогает.
   Бэкап на хост:
   `docker compose up -d && docker compose cp cards:/data/app.db ./backups/app.db`.
-- Внутри контейнера приложение всегда слушает `0.0.0.0:8080` — какие именно
+- Внутри контейнера приложение всегда слушает `0.0.0.0:3000` — какие именно
   адрес/порт видны снаружи, решает `HOST`/`PORT` из `.env`.
 - Часовой пояс для локальных дат статистики: `TZ=Europe/Moscow` в `.env`.
 
@@ -55,7 +55,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 | Переменная | По умолчанию | Описание |
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | Адрес доступа: `127.0.0.1` (только эта машина), `0.0.0.0` (все интерфейсы) или конкретный IP. Для `make run` — адрес слушателя, для Docker — адрес публикации порта. |
-| `PORT` | `8080` | Порт (снаружи; в контейнере внутри всегда 8080) |
+| `PORT` | `3000` | Порт (снаружи; в контейнере внутри всегда 3000) |
 | `DB_PATH` | `./data/app.db` | Путь к SQLite-базе (только `make run` вне Docker) |
 | `TZ` | `UTC` | Часовой пояс для дат статистики (в контейнере) |
 | `TRANSLATE_PROVIDER` | `mymemory` | Провайдер автоперевода: `mymemory`, `none`, `fake` |
@@ -67,12 +67,12 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 1. Откройте **https://oauth.yandex.ru** → «Создать приложение»
    (тип «Веб-сервисы»), укажите Callback URL:
-   `http://127.0.0.1:8080/api/auth/callback`
+   `http://127.0.0.1:3000/api/auth/callback`
    (для доступа с другого устройства добавьте ещё
    `http://<IP>:<PORT>/api/auth/callback`).
 2. Впишите **Client ID** и **Client secret** в `.env`
    (`YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`) и перезапустите приложение.
-3. Откройте **http://127.0.0.1:8080/** → «Войти» → кнопка
+3. Откройте **http://127.0.0.1:3000/** → «Войти» → кнопка
    «Войти через Яндекс» → согласие на oauth.yandex.ru → возврат
    в приложение. В шапке появляется имя пользователя и кнопка «Выйти».
 
@@ -108,29 +108,29 @@ LibreTranslate и DeepL требуют ключ или платную подпи
 Request Headers → Cookie) и передавайте её через `-b`:
 
 ```bash
-curl -b 'cnl_session=<токен>' localhost:8080/api/decks
+curl -b 'cnl_session=<токен>' localhost:3000/api/decks
 ```
 
 ```bash
 # создать стопку
-curl -X POST localhost:8080/api/decks -d '{"title":"Путешествия","language":"en"}'
+curl -X POST localhost:3000/api/decks -d '{"title":"Путешествия","language":"en"}'
 # → {"id":1,"title":"Путешествия","language":"en",...}
 
 # список стопок (со счётчиками карточек и повторений на сегодня)
-curl localhost:8080/api/decks
+curl localhost:3000/api/decks
 
 # добавить карточку
-curl -X POST localhost:8080/api/decks/1/cards \
+curl -X POST localhost:3000/api/decks/1/cards \
   -d '{"word":"ticket","translation":"билет"}'
 # → {"id":1,"word":"ticket","status":"new","box":1,...}
 
 # дубликат в одной стопке → 409 {"error":{"code":"duplicate",...}}
 
 # карточки стопки + поиск по слову/переводу
-curl "localhost:8080/api/decks/1/cards?q=tic"
+curl "localhost:3000/api/decks/1/cards?q=tic"
 
 # перевод (кэш проверяется первым)
-curl "localhost:8080/api/translate?q=hello&from=en&to=ru"
+curl "localhost:3000/api/translate?q=hello&from=en&to=ru"
 # → {"text":"привет","provider":"mymemory","cached":false}
 # повторно → {"text":"привет","provider":"cache","cached":true}
 # при недоступном переводе → 503 {"error":{"code":"unavailable",...}}
@@ -138,56 +138,56 @@ curl "localhost:8080/api/translate?q=hello&from=en&to=ru"
 
 # быстрый импорт: предпросмотр (форматы: "слово", "слово - перевод", "слово;перевод";
 # строки без перевода автопереводятся, дубликаты помечаются, лимит 200 строк)
-curl -X POST localhost:8080/api/decks/1/import/preview \
+curl -X POST localhost:3000/api/decks/1/import/preview \
   -d '{"text":"apple - яблоко\nbanana\ncherry;вишня"}'
 # → {"rows":[{"word":"apple",...,"selected":true,"duplicate":false}, ...]}
 
 # сохранение подтверждённых строк одной транзакцией
-curl -X POST localhost:8080/api/decks/1/import/commit \
+curl -X POST localhost:3000/api/decks/1/import/commit \
   -d '{"rows":[{"word":"apple","translation":"яблоко"},{"word":"banana","translation":"банан"}]}'
 # → {"imported":2}
 
 # сессия обучения: scope=deck|all|due, limit=10|20|0(все), shuffle, mode=cards|choice|typing,
 # direction=forward|reverse; mode=choice добавляет 4 варианта ответа к каждой карточке
-curl "localhost:8080/api/study/queue?scope=deck&deck=1&mode=choice&shuffle=false"
+curl "localhost:3000/api/study/queue?scope=deck&deck=1&mode=choice&shuffle=false"
 # → {"cards":[{"id":1,"word":"cat",...,"options":["кот","собака",...]}],"total":4}
 # scope=due по умолчанию без shuffle — самые просроченные первыми
 
 # отправка ответов (одним или пачкой) — двигает Лейтнера и пишет историю
-curl -X POST localhost:8080/api/study/answers \
+curl -X POST localhost:3000/api/study/answers \
   -d '{"answers":[{"card_id":1,"result":"correct","mode":"choice","direction":"forward","response_ms":1200}]}'
 # → {"applied":[{"card_id":1,"box":2,"status":"learning","next_review_at":"..."}]}
 
 # статистика: стопки, рейтинг, статусы/коробки карточек, точность, серия дней,
 # дневная активность за 30 дней
-curl localhost:8080/api/stats
+curl localhost:3000/api/stats
 # → {"decks":2,"cards":{"total":57,"new":30,...},"boxes":[10,12,9,8,18],
 #    "due":12,"rating":167,"reviews":{"total":120,"correct":90,"accuracy":75,
 #    "streak_days":3,"daily":[{"date":"2026-12-21","total":10,"correct":8},...]}}
 
 # экспорт всех данных (стопки, карточки с расписанием, история ответов)
-curl -OJ localhost:8080/api/export
+curl -OJ localhost:3000/api/export
 # → файл cards_n_learning_ГГГГ-ММ-ДД.json
 
 # импорт: mode=merge (по умолчанию) — добавить к имеющемуся,
 # mode=replace — полностью заменить текущие данные
-curl -X POST "localhost:8080/api/import?mode=merge" \
+curl -X POST "localhost:3000/api/import?mode=merge" \
   --data-binary @cards_n_learning_2026-12-21.json
 # → {"mode":"merge","decks_created":1,"decks_merged":0,
 #    "cards_created":2,"cards_skipped":0,"reviews_imported":1}
 
 # переименовать / удалить стопку
-curl -X PATCH localhost:8080/api/decks/1 -d '{"title":"Поездки"}'
-curl -X DELETE localhost:8080/api/decks/1
+curl -X PATCH localhost:3000/api/decks/1 -d '{"title":"Поездки"}'
+curl -X DELETE localhost:3000/api/decks/1
 
 # изменить карточку (переместить: {"deck_id":2}) / удалить
-curl -X PATCH localhost:8080/api/cards/1 -d '{"note":"на поезд"}'
-curl -X DELETE localhost:8080/api/cards/1
+curl -X PATCH localhost:3000/api/cards/1 -d '{"note":"на поезд"}'
+curl -X DELETE localhost:3000/api/cards/1
 ```
 
 ## Интерфейс (этап 6)
 
-После `make run` откройте **http://127.0.0.1:8080/** — ванильный HTML/CSS/JS
+После `make run` откройте **http://127.0.0.1:3000/** — ванильный HTML/CSS/JS
 (без сборщиков, встроен в бинарь через `embed`), hash-роутинг. Без входа показывается экран **Вход** (`#/login`, единственный
 публичный экран); после входа в шапке — имя пользователя и «Выйти»:
 

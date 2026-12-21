@@ -15,8 +15,8 @@ func TestDefaults(t *testing.T) {
 	if cfg.Host != "127.0.0.1" {
 		t.Errorf("Host = %q, want 127.0.0.1", cfg.Host)
 	}
-	if cfg.Port != "8080" {
-		t.Errorf("Port = %q, want 8080", cfg.Port)
+	if cfg.Port != "3000" {
+		t.Errorf("Port = %q, want 3000", cfg.Port)
 	}
 	if cfg.DBPath != "./data/app.db" {
 		t.Errorf("DBPath = %q, want ./data/app.db", cfg.DBPath)
@@ -24,7 +24,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.TranslateProvider != "mymemory" {
 		t.Errorf("TranslateProvider = %q, want mymemory", cfg.TranslateProvider)
 	}
-	if cfg.Addr() != "127.0.0.1:8080" {
+	if cfg.Addr() != "127.0.0.1:3000" {
 		t.Errorf("Addr() = %q", cfg.Addr())
 	}
 }

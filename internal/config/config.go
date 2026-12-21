@@ -25,7 +25,7 @@ type Config struct {
 func Load() (Config, error) {
 	cfg := Config{
 		Host:              getEnv("HOST", "127.0.0.1"),
-		Port:              getEnv("PORT", "8080"),
+		Port:              getEnv("PORT", "3000"),
 		DBPath:            getEnv("DB_PATH", "./data/app.db"),
 		TranslateProvider: strings.ToLower(getEnv("TRANSLATE_PROVIDER", "mymemory")),
 
