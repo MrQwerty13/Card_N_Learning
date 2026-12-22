@@ -2,9 +2,11 @@ services:
   cards:
     build: .
     image: cards-n-learning
-    # Адрес и порт берутся из .env (HOST=IP, PORT=порт).
-    # 127.0.0.1 — только этот компьютер; 0.0.0.0 — все интерфейсы.
-    # Приложение без входа: наружу в интернет не публиковать!
+    # Контейнер живёт сам по себе: внутри приложение + (опционально)
+    # туннель Probross; restart: unless-stopped перезапускает его после
+    # падения и перезагрузки машины. SSH не при чём — стопать можно
+    # только явно: make docker-down или docker stop cards.
+    # Адрес и порт публикации — из .env (HOST=IP, PORT=порт).
     ports:
       - "${HOST:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
@@ -18,6 +20,9 @@ services:
       YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
       YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
       YANDEX_REDIRECT_URI: ${YANDEX_REDIRECT_URI:-}
+      # Токен туннеля (probross.ru/dashboard/tokens): пусто — туннель
+      # внутри контейнера отключён, приложение работает только по ports.
+      PROBROSS_TOKEN: ${PROBROSS_TOKEN:-}
     volumes:
       - cards-data:/data
     restart: unless-stopped
