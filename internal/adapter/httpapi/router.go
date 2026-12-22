@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/auth"
 	"github.com/MrQwerty13/Card_N_Learning/internal/port"
@@ -85,7 +87,24 @@ func New(deps Deps) http.Handler {
 	mux.HandleFunc("POST /api/import", a.importData)
 
 	// SPA static files (index.html, style.css, app.js) embedded via web.FS.
-	mux.Handle("/", http.FileServer(http.FS(web.FS)))
+	// Requests for Yandex SmartCaptcha assets (captcha_smart_*.js/css) that
+	// some clients inject into this origin are answered with inert stubs:
+	// the app never loads them, and a text/plain 404 would be refused by
+	// browsers under X-Content-Type-Options: nosniff, spamming the console.
+	static := http.FileServer(http.FS(web.FS))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/captcha_smart") {
+			ct := "application/javascript; charset=utf-8"
+			if strings.HasSuffix(r.URL.Path, ".css") {
+				ct = "text/css; charset=utf-8"
+			}
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			_, _ = io.WriteString(w, "/* stub: this app does not use captcha assets */\n")
+			return
+		}
+		static.ServeHTTP(w, r)
+	}))
 
 	return a.requireSession(mux)
 }

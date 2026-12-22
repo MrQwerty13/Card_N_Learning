@@ -75,3 +75,25 @@ func TestStaticSPA(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptchaAssetStubs(t *testing.T) {
+	mux := New(Deps{})
+	for _, tc := range []struct{ path, wantCT string }{
+		{"/captcha_smart_react.min.js", "application/javascript"},
+		{"/captcha_smart.365700d6e213b3d8.min.js", "application/javascript"},
+		{"/captcha_smart_error.15fc2e891ddec37d.min.js", "application/javascript"},
+		{"/captcha_smart.365700d6e213b3d8.min.css", "text/css"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), tc.wantCT) {
+			t.Errorf("%s = %d %q, want 200 %s", tc.path, rec.Code, rec.Header().Get("Content-Type"), tc.wantCT)
+		}
+	}
+	// ordinary missing files keep the normal 404
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/no_such_file.js", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("missing file = %d, want 404", rec.Code)
+	}
+}
