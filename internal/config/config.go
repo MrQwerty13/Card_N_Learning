@@ -12,13 +12,8 @@ type Config struct {
 	Port              string
 	DBPath            string
 	TranslateProvider string
-	// Yandex OAuth (login). Empty credentials disable the login flow;
-	// the API then answers 503 on /api/auth/yandex.
-	YandexClientID     string
-	YandexClientSecret string
-	// YandexRedirectURI optionally fixes the callback URL (must match one
-	// registered at Yandex). Empty = derived from the incoming request.
-	YandexRedirectURI string
+	// AllowRegister re-opens registration after the first account exists.
+	AllowRegister bool
 }
 
 // Load reads configuration from the environment with sensible defaults.
@@ -29,9 +24,7 @@ func Load() (Config, error) {
 		DBPath:            getEnv("DB_PATH", "./data/app.db"),
 		TranslateProvider: strings.ToLower(getEnv("TRANSLATE_PROVIDER", "mymemory")),
 
-		YandexClientID:     getEnv("YANDEX_CLIENT_ID", ""),
-		YandexClientSecret: getEnv("YANDEX_CLIENT_SECRET", ""),
-		YandexRedirectURI:  getEnv("YANDEX_REDIRECT_URI", ""),
+		AllowRegister: getBool("ALLOW_REGISTER", false),
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -60,6 +53,19 @@ func (c Config) validate() error {
 // Addr returns the host:port pair the HTTP server should listen on.
 func (c Config) Addr() string {
 	return c.Host + ":" + c.Port
+}
+
+// getBool parses a boolean env var: "1", "true", "yes" (case-insensitive).
+func getBool(key string, def bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "":
+		return def
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func getEnv(key, def string) string {

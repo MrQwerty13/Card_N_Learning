@@ -17,9 +17,9 @@ services:
       # Локальные даты в статистике/серии дней (см. TZ в .env).
       TZ: ${TZ:-UTC}
       TRANSLATE_PROVIDER: ${TRANSLATE_PROVIDER:-mymemory}
-      YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
-      YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
-      YANDEX_REDIRECT_URI: ${YANDEX_REDIRECT_URI:-}
+      # Регистрация новых аккаунтов (см. .env): false — только первый
+      # аккаунт на свежей базе, true — всегда.
+      ALLOW_REGISTER: ${ALLOW_REGISTER:-false}
       # Токен туннеля (probross.ru/dashboard/tokens): пусто — туннель
       # внутри контейнера отключён, приложение работает только по ports.
       PROBROSS_TOKEN: ${PROBROSS_TOKEN:-}

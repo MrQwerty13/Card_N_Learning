@@ -2,12 +2,10 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,40 +17,27 @@ import (
 	"github.com/MrQwerty13/Card_N_Learning/internal/usecase"
 )
 
-// fakeOAuth is a stub Yandex provider: every code exchanges fine and the
-// profile is whatever the test configured.
-type fakeOAuth struct {
-	profile port.OAuthProfile
-}
-
-func (f *fakeOAuth) AuthURL(state, redirectURI string) string {
-	return "https://oauth.yandex.ru/authorize?state=" + url.QueryEscape(state) +
-		"&redirect_uri=" + url.QueryEscape(redirectURI)
-}
-
-func (f *fakeOAuth) Exchange(_ context.Context, code, _ string) (string, error) {
-	return "token-" + code, nil
-}
-
-func (f *fakeOAuth) Profile(_ context.Context, _ string) (port.OAuthProfile, error) {
-	return f.profile, nil
-}
-
-// testEnv is a router with a logged-in default user (the fake Yandex
-// profile below, which lands on user id 1 via the legacy claim rule).
+// testEnv is a router with a logged-in default user: login() registers
+// "tester", which lands on user id 1 via the legacy claim rule.
 type testEnv struct {
 	t           *testing.T
 	mux         http.Handler
-	oauth       *fakeOAuth
 	cookieValue string // session cookie of the default user
 }
 
 func newTestRouter(t *testing.T) *testEnv {
 	t.Helper()
-	return newTestRouterWithProvider(t, translate.ProviderFake)
+	return newTestRouterCfg(t, translate.ProviderFake, true)
 }
 
 func newTestRouterWithProvider(t *testing.T, provider string) *testEnv {
+	t.Helper()
+	return newTestRouterCfg(t, provider, true)
+}
+
+// newTestRouterCfg builds the app; allowRegister controls the registration
+// policy of the auth service.
+func newTestRouterCfg(t *testing.T, provider string, allowRegister bool) *testEnv {
 	t.Helper()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -72,10 +57,7 @@ func newTestRouterWithProvider(t *testing.T, provider string) *testEnv {
 	}
 	translateSvc := usecase.NewTranslateService(sqlite.NewCacheRepo(db), translator, name, clock, time.Second)
 	reviews := sqlite.NewReviewRepo(db)
-	fo := &fakeOAuth{profile: port.OAuthProfile{
-		ID: "yandex-tester", Login: "tester", DisplayName: "Тестер", Email: "tester@ya.ru",
-	}}
-	authSvc := usecase.NewAuthService(sqlite.NewUserRepo(db), sqlite.NewSessionRepo(db), fo, clock)
+	authSvc := usecase.NewAuthService(sqlite.NewUserRepo(db), sqlite.NewSessionRepo(db), clock, allowRegister)
 	mux := New(Deps{
 		Decks:     usecase.NewDeckService(decks, cards, clock),
 		Cards:     usecase.NewCardService(decks, cards, clock),
@@ -87,60 +69,38 @@ func newTestRouterWithProvider(t *testing.T, provider string) *testEnv {
 		Auth:      authSvc,
 		Clock:     clock,
 	})
-	env := &testEnv{t: t, mux: mux, oauth: fo}
+	env := &testEnv{t: t, mux: mux}
 	env.cookieValue = env.login()
 	return env
 }
 
-// login runs the full OAuth dance against the fake provider and returns
-// the raw session cookie value for the currently configured profile.
-func (e *testEnv) login() string {
+// register creates an account and returns the raw session cookie value.
+func (e *testEnv) register(login, password string) string {
 	e.t.Helper()
-	rec := e.serve(httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil), "")
-	if rec.Code != http.StatusFound {
-		e.t.Fatalf("auth/yandex status = %d, body = %s", rec.Code, rec.Body)
-	}
-	loc := rec.Header().Get("Location")
-	u, err := url.Parse(loc)
-	if err != nil {
-		e.t.Fatalf("bad redirect %q: %v", loc, err)
-	}
-	state := u.Query().Get("state")
-	if state == "" {
-		e.t.Fatalf("redirect %q carries no state", loc)
-	}
-	var stateValue string
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == stateCookie {
-			stateValue = c.Value
-		}
-	}
-	if stateValue == "" {
-		e.t.Fatal("no oauth state cookie set")
-	}
-	cb := httptest.NewRequest(http.MethodGet,
-		"/api/auth/callback?code=test-code&state="+url.QueryEscape(state), nil)
-	cb.AddCookie(&http.Cookie{Name: stateCookie, Value: stateValue})
-	rec = e.serveRaw(cb)
-	if rec.Code != http.StatusFound {
-		e.t.Fatalf("callback status = %d, body = %s", rec.Code, rec.Body)
+	rec := e.doWith("", http.MethodPost, "/api/auth/register",
+		map[string]string{"login": login, "password": password})
+	if rec.Code != http.StatusCreated {
+		e.t.Fatalf("register %q: %d %s", login, rec.Code, rec.Body)
 	}
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == sessionCookie {
 			return c.Value
 		}
 	}
-	e.t.Fatal("no session cookie after callback")
+	e.t.Fatal("no session cookie after register")
 	return ""
 }
 
-// loginAs performs a login for another Yandex identity (second user).
-func (e *testEnv) loginAs(p port.OAuthProfile) string {
+// login registers the default user (claiming id 1) and returns its cookie.
+func (e *testEnv) login() string {
 	e.t.Helper()
-	old := e.oauth.profile
-	e.oauth.profile = p
-	defer func() { e.oauth.profile = old }()
-	return e.login()
+	return e.register("tester", "secret1")
+}
+
+// loginAs registers another account and returns its cookie.
+func (e *testEnv) loginAs(login string) string {
+	e.t.Helper()
+	return e.register(login, "secret1")
 }
 
 // serveRaw passes a request straight to the router.

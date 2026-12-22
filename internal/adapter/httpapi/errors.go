@@ -21,11 +21,13 @@ type errorBody struct {
 }
 
 const (
-	codeValidation  = "validation"
-	codeNotFound    = "not_found"
-	codeDuplicate   = "duplicate"
-	codeUnavailable = "unavailable"
-	codeInternal    = "internal"
+	codeValidation   = "validation"
+	codeNotFound     = "not_found"
+	codeDuplicate    = "duplicate"
+	codeUnavailable  = "unavailable"
+	codeInternal     = "internal"
+	codeUnauthorized = "unauthorized"
+	codeForbidden    = "forbidden"
 )
 
 // writeError maps a domain error onto the unified JSON envelope.
@@ -37,6 +39,10 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, apiError{errorBody{codeNotFound, "not found"}})
 	case errors.Is(err, domain.ErrDuplicate):
 		writeJSON(w, http.StatusConflict, apiError{errorBody{codeDuplicate, humanMessage(err, domain.ErrDuplicate)}})
+	case errors.Is(err, domain.ErrUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, apiError{errorBody{codeUnauthorized, humanMessage(err, domain.ErrUnauthorized)}})
+	case errors.Is(err, domain.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, apiError{errorBody{codeForbidden, humanMessage(err, domain.ErrForbidden)}})
 	case errors.Is(err, domain.ErrUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, apiError{errorBody{codeUnavailable, humanMessage(err, domain.ErrUnavailable)}})
 	default:

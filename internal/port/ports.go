@@ -22,18 +22,21 @@ func (SystemClock) Now() time.Time { return time.Now().UTC() }
 
 // UserRepository manages user records.
 type UserRepository interface {
-	// EnsureLocalUser creates the local user row if it does not exist yet.
-	// Kept for tests that seed the legacy single-user row.
-	EnsureLocalUser(ctx context.Context, id int64, now time.Time) error
-	// GetByYandexID returns the user bound to the Yandex subject id.
-	GetByYandexID(ctx context.Context, yandexID string) (domain.User, error)
 	// GetByID returns the user by primary key.
 	GetByID(ctx context.Context, id int64) (domain.User, error)
-	// UpsertOAuth binds a Yandex profile to a user: re-login updates the
-	// stored profile, the first login claims the legacy local user (id 1,
-	// data that existed before authentication), any later distinct profile
-	// creates a new user.
-	UpsertOAuth(ctx context.Context, p OAuthProfile, now time.Time) (domain.User, error)
+	// GetByLogin returns the user with that (lowercase) login.
+	GetByLogin(ctx context.Context, login string) (domain.User, error)
+	// CreateUser stores a new account with its password hash. The first
+	// account on an instance claims the legacy local user (id 1 — data
+	// that existed before login was introduced) by rebinding its row;
+	// every later distinct login creates a new user. Duplicate logins
+	// yield domain.ErrDuplicate.
+	CreateUser(ctx context.Context, login, passwordHash string, now time.Time) (domain.User, error)
+	// Count returns how many registered accounts exist (password set);
+	// used for the registration policy.
+	Count(ctx context.Context) (int, error)
+	// TouchLogin stamps last-login after a successful password login.
+	TouchLogin(ctx context.Context, id int64, now time.Time) error
 }
 
 // SessionRepository stores login sessions keyed by token hash.
@@ -43,24 +46,6 @@ type SessionRepository interface {
 	Delete(ctx context.Context, tokenHash string) error
 	// DeleteExpired removes sessions whose expiry has passed.
 	DeleteExpired(ctx context.Context, now time.Time) error
-}
-
-// OAuthProfile is the identity a provider reports about the logged-in user.
-type OAuthProfile struct {
-	ID          string // provider's immutable subject id
-	Login       string
-	DisplayName string
-	Email       string
-}
-
-// OAuthProvider abstracts the external identity provider (Yandex in prod).
-type OAuthProvider interface {
-	// AuthURL returns the browser redirect URL for the authorization step.
-	AuthURL(state, redirectURI string) string
-	// Exchange trades the authorization code for an access token.
-	Exchange(ctx context.Context, code, redirectURI string) (string, error)
-	// Profile fetches the identity for an access token.
-	Profile(ctx context.Context, accessToken string) (OAuthProfile, error)
 }
 
 // DeckRepository stores decks scoped to a user.

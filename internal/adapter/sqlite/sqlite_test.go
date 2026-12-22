@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MrQwerty13/Card_N_Learning/internal/domain"
-	"github.com/MrQwerty13/Card_N_Learning/internal/port"
 )
 
 func openTestDB(t *testing.T) *sql.DB {
@@ -25,8 +24,12 @@ func openTestDB(t *testing.T) *sql.DB {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if err := NewUserRepo(db).EnsureLocalUser(ctx, 1, time.Now()); err != nil {
-		t.Fatalf("EnsureLocalUser: %v", err)
+	// Seed the legacy passwordless local user (id 1) the way the old
+	// pre-login code did — the first registration must claim it.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (id, created_at) VALUES (1, ?)`,
+		time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed legacy user: %v", err)
 	}
 	return db
 }
@@ -58,39 +61,56 @@ func TestMigrateIdempotent(t *testing.T) {
 	}
 }
 
-func TestUpsertOAuthClaimAndProfiles(t *testing.T) {
-	db := openTestDB(t) // seeds legacy user id 1 (yandex_id NULL)
+func TestCreateUserClaimAndLogin(t *testing.T) {
+	db := openTestDB(t) // seeds the legacy passwordless user id 1
 	ctx := context.Background()
 	repo := NewUserRepo(db)
 	now := time.Now().UTC()
 
-	// First login claims the legacy user.
-	u, err := repo.UpsertOAuth(ctx, port.OAuthProfile{
-		ID: "y-1", Login: "owner", DisplayName: "Владелец", Email: "o@ya.ru",
-	}, now)
-	if err != nil {
-		t.Fatalf("first login: %v", err)
+	// A passwordless legacy row is not a registered account yet.
+	if n, err := repo.Count(ctx); err != nil || n != 0 {
+		t.Fatalf("Count before registration = %d, %v; want 0", n, err)
 	}
-	if u.ID != 1 || u.YandexID != "y-1" || u.Login != "owner" {
+
+	// The first registration claims the legacy user.
+	u, err := repo.CreateUser(ctx, "owner", "hash-1", now)
+	if err != nil {
+		t.Fatalf("first CreateUser: %v", err)
+	}
+	if u.ID != 1 || u.Login != "owner" || u.PasswordHash != "hash-1" {
 		t.Fatalf("claimed user = %+v", u)
 	}
-
-	// Re-login refreshes the profile in place.
-	u2, err := repo.UpsertOAuth(ctx, port.OAuthProfile{
-		ID: "y-1", Login: "owner-renamed", DisplayName: "Вл.", Email: "o@ya.ru",
-	}, now.Add(time.Hour))
-	if err != nil || u2.ID != 1 || u2.Login != "owner-renamed" {
-		t.Fatalf("relogin = %+v, %v", u2, err)
+	got, err := repo.GetByLogin(ctx, "owner")
+	if err != nil || got.ID != 1 {
+		t.Fatalf("GetByLogin = %+v, %v", got, err)
+	}
+	if n, err := repo.Count(ctx); err != nil || n != 1 {
+		t.Errorf("Count = %d, %v; want 1", n, err)
 	}
 
-	// A distinct identity becomes a new user.
-	u3, err := repo.UpsertOAuth(ctx, port.OAuthProfile{ID: "y-2", Login: "guest"}, now)
-	if err != nil || u3.ID == 1 || u3.YandexID != "y-2" {
+	// Duplicate login is rejected.
+	if _, err := repo.CreateUser(ctx, "owner", "hash-2", now); !errors.Is(err, domain.ErrDuplicate) {
+		t.Errorf("duplicate err = %v, want duplicate", err)
+	}
+
+	// A distinct login becomes a new user.
+	u3, err := repo.CreateUser(ctx, "guest", "hash-3", now)
+	if err != nil || u3.ID != 2 || u3.Login != "guest" {
 		t.Fatalf("second user = %+v, %v", u3, err)
 	}
-	if _, err := repo.GetByYandexID(ctx, "y-2"); err != nil {
-		t.Errorf("GetByYandexID: %v", err)
+	if n, _ := repo.Count(ctx); n != 2 {
+		t.Errorf("Count = %d, want 2", n)
 	}
+
+	// TouchLogin stamps last-login.
+	later := now.Add(time.Hour)
+	if err := repo.TouchLogin(ctx, 1, later); err != nil {
+		t.Fatalf("TouchLogin: %v", err)
+	}
+	if u1, _ := repo.GetByID(ctx, 1); !u1.LastLoginAt.Equal(later) {
+		t.Errorf("LastLoginAt = %v, want %v", u1.LastLoginAt, later)
+	}
+
 	if _, err := repo.GetByID(ctx, 999); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing user err = %v", err)
 	}

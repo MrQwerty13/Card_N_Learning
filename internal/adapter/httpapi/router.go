@@ -23,23 +23,19 @@ type Deps struct {
 	Stats     *usecase.StatsService
 	Backup    *usecase.BackupService
 	Auth      *usecase.AuthService
-	// YandexRedirectURI optionally overrides the OAuth callback URL;
-	// empty means "derive from the incoming request".
-	YandexRedirectURI string
-	Clock             port.Clock
+	Clock     port.Clock
 }
 
 type api struct {
-	decks        *usecase.DeckService
-	cards        *usecase.CardService
-	translate    *usecase.TranslateService
-	imports      *usecase.ImportService
-	study        *usecase.StudyService
-	stats        *usecase.StatsService
-	backup       *usecase.BackupService
-	auth         *usecase.AuthService
-	authRedirect string
-	clock        port.Clock
+	decks     *usecase.DeckService
+	cards     *usecase.CardService
+	translate *usecase.TranslateService
+	imports   *usecase.ImportService
+	study     *usecase.StudyService
+	stats     *usecase.StatsService
+	backup    *usecase.BackupService
+	auth      *usecase.AuthService
+	clock     port.Clock
 }
 
 // New builds the HTTP router with all API routes registered.
@@ -49,7 +45,7 @@ func New(deps Deps) http.Handler {
 	a := &api{
 		decks: deps.Decks, cards: deps.Cards, translate: deps.Translate,
 		imports: deps.Imports, study: deps.Study, stats: deps.Stats,
-		backup: deps.Backup, auth: deps.Auth, authRedirect: deps.YandexRedirectURI,
+		backup: deps.Backup, auth: deps.Auth,
 		clock: deps.Clock,
 	}
 	mux := http.NewServeMux()
@@ -58,8 +54,8 @@ func New(deps Deps) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	mux.HandleFunc("GET /api/auth/yandex", a.authBegin)
-	mux.HandleFunc("GET /api/auth/callback", a.authCallback)
+	mux.HandleFunc("POST /api/auth/register", a.authRegister)
+	mux.HandleFunc("POST /api/auth/login", a.authLogin)
 	mux.HandleFunc("GET /api/auth/me", a.authMe)
 	mux.HandleFunc("POST /api/auth/logout", a.authLogout)
 

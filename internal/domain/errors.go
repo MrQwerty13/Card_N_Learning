@@ -10,4 +10,9 @@ var (
 	// ErrUnavailable means an external service (e.g. the translation
 	// provider) could not be reached; the UI falls back to manual input.
 	ErrUnavailable = errors.New("service unavailable")
+	// ErrUnauthorized means bad login/password (or no session).
+	ErrUnauthorized = errors.New("unauthorized")
+	// ErrForbidden means the action is not allowed right now
+	// (e.g. registration is closed).
+	ErrForbidden = errors.New("forbidden")
 )

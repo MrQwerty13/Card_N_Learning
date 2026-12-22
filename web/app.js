@@ -39,7 +39,7 @@ async function api(path, options = {}) {
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (res.status === 401) {
-    session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+    session = { checked: true, loggedIn: false, user: null, canRegister: session.canRegister };
     renderAuth();
     if (location.hash !== "#/login") location.hash = "#/login";
     throw new ApiError(401, "unauthorized", "Требуется вход");
@@ -114,9 +114,9 @@ function radio(name, value, label, checked = false) {
   return { input, node: h("label", { class: "check" }, input, label) };
 }
 
-/* ---------- auth (Yandex only) ---------- */
+/* ---------- auth (login/password) ---------- */
 
-let session = { checked: false, loggedIn: false, user: null, configured: true };
+let session = { checked: false, loggedIn: false, user: null, canRegister: false };
 
 async function loadSession() {
   try {
@@ -125,10 +125,10 @@ async function loadSession() {
       checked: true,
       loggedIn: !!d.logged_in,
       user: d.user || null,
-      configured: d.oauth_configured !== false,
+      canRegister: !!d.can_register,
     };
   } catch {
-    session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+    session = { checked: true, loggedIn: false, user: null, canRegister: session.canRegister };
   }
   renderAuth();
 }
@@ -140,7 +140,7 @@ function renderAuth() {
   document.body.classList.toggle("anon", session.checked && !session.loggedIn);
   if (!session.checked) return;
   if (session.loggedIn) {
-    const name = (session.user && (session.user.display_name || session.user.login)) || "";
+    const name = (session.user && session.user.login) || "";
     box.append(
       h("span", { class: "who", text: name }),
       h("button", { class: "btn btn-sm", text: "Выйти", onclick: logout }),
@@ -152,16 +152,10 @@ function renderAuth() {
 
 async function logout() {
   try { await api("/api/auth/logout", { method: "POST" }); } catch { /* already out */ }
-  session = { checked: true, loggedIn: false, user: null, configured: session.configured };
+  session = { checked: true, loggedIn: false, user: null, canRegister: session.canRegister };
   renderAuth();
   location.hash = "#/login";
 }
-
-const LOGIN_ERRORS = {
-  state: "Сессия входа истекла — начните вход заново.",
-  provider: "Яндекс сейчас недоступен, повторите попытку позже.",
-  login: "Не удалось войти через Яндекс.",
-};
 
 async function viewLogin(root) {
   if (!session.checked) await loadSession();
@@ -169,22 +163,72 @@ async function viewLogin(root) {
     location.hash = "#/decks";
     return;
   }
-  const err = parseHash().params.get("error");
-  root.append(h("div", { class: "login-wrap" },
-    h("div", { class: "panel login-card" },
-      h("h1", { style: "margin-top:0", text: "Вход" }),
-      h("p", { class: "muted", text: "Вход в Cards_N_Learning — только через Яндекс." }),
-      err ? h("div", { class: "error-box", text: LOGIN_ERRORS[err] || LOGIN_ERRORS.login }) : null,
-      !session.configured
-        ? h("div", { class: "error-box",
-            text: "Вход не настроен на сервере: задайте YANDEX_CLIENT_ID и YANDEX_CLIENT_SECRET в файле .env." })
-        : null,
-      h("a", {
-        class: "btn btn-primary btn-lg login-btn",
-        href: "/api/auth/yandex",
-        text: "Войти через Яндекс",
-        style: session.configured ? "" : "pointer-events:none;opacity:.5",
-      }))));
+  let mode = "login";
+  const card = h("div", { class: "panel login-card" });
+  root.append(h("div", { class: "login-wrap" }, card));
+
+  const draw = () => {
+    card.replaceChildren();
+    const errBox = h("div", { class: "error-box", hidden: true });
+    const loginF = h("input", {
+      type: "text", name: "login", required: true,
+      autocomplete: "username", autocapitalize: "none", spellcheck: false,
+      placeholder: "логин",
+    });
+    const passF = h("input", {
+      type: "password", name: "password", required: true,
+      autocomplete: mode === "register" ? "new-password" : "current-password",
+      placeholder: "пароль",
+    });
+    const form = h("form", { class: "login-form" },
+      h("h1", { style: "margin-top:0", text: mode === "login" ? "Вход" : "Регистрация" }),
+      errBox,
+      h("label", {}, "Логин", loginF),
+      h("label", {}, "Пароль", passF),
+      h("button", {
+        class: "btn btn-primary btn-lg login-btn", type: "submit",
+        text: mode === "login" ? "Войти" : "Создать аккаунт",
+      }),
+    );
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      errBox.hidden = true;
+      try {
+        const d = await api(mode === "login" ? "/api/auth/login" : "/api/auth/register", {
+          method: "POST",
+          body: { login: loginF.value, password: passF.value },
+        });
+        session = {
+          checked: true, loggedIn: true,
+          user: d.user || null, canRegister: !!d.can_register,
+        };
+        renderAuth();
+        location.hash = "#/decks";
+      } catch (err) {
+        errBox.textContent = (err && err.message) || "Не удалось выполнить вход";
+        errBox.hidden = false;
+        passF.value = "";
+        passF.focus();
+      }
+    };
+    card.append(form);
+    if (session.canRegister) {
+      card.append(h("p", { class: "muted login-toggle" },
+        mode === "login" ? "Нет аккаунта? " : "Уже есть аккаунт? ",
+        h("a", {
+          href: "#",
+          text: mode === "login" ? "Создать аккаунт" : "Войти",
+          onclick: (e) => {
+            e.preventDefault();
+            mode = mode === "login" ? "register" : "login";
+            draw();
+          },
+        }),
+      ));
+    }
+    loginF.focus();
+  };
+  draw();
 }
 
 /* ---------- router ---------- */

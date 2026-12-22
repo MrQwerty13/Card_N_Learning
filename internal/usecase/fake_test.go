@@ -405,27 +405,14 @@ func newFakeUsers() *fakeUsers {
 	return &fakeUsers{nextID: 1, users: map[int64]domain.User{}}
 }
 
-func (f *fakeUsers) EnsureLocalUser(_ context.Context, id int64, now time.Time) error {
+// seedLegacy inserts a passwordless user row (the pre-login local user).
+func (f *fakeUsers) seedLegacy(id int64, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.users[id]; !ok {
-		f.users[id] = domain.User{ID: id, CreatedAt: now}
-		if id >= f.nextID {
-			f.nextID = id + 1
-		}
+	f.users[id] = domain.User{ID: id, CreatedAt: now}
+	if id >= f.nextID {
+		f.nextID = id + 1
 	}
-	return nil
-}
-
-func (f *fakeUsers) GetByYandexID(_ context.Context, yandexID string) (domain.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, u := range f.users {
-		if u.YandexID == yandexID {
-			return u, nil
-		}
-	}
-	return domain.User{}, domain.ErrNotFound
 }
 
 func (f *fakeUsers) GetByID(_ context.Context, id int64) (domain.User, error) {
@@ -438,19 +425,53 @@ func (f *fakeUsers) GetByID(_ context.Context, id int64) (domain.User, error) {
 	return u, nil
 }
 
-func (f *fakeUsers) UpsertOAuth(_ context.Context, p port.OAuthProfile, now time.Time) (domain.User, error) {
+func (f *fakeUsers) GetByLogin(_ context.Context, login string) (domain.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, u := range f.users {
-		if u.YandexID == p.ID {
-			u.Login, u.DisplayName, u.Email, u.LastLoginAt = p.Login, p.DisplayName, p.Email, now
-			f.users[u.ID] = u
+		if u.Login == login {
 			return u, nil
 		}
 	}
-	if legacy, ok := f.users[1]; ok && legacy.YandexID == "" {
-		legacy.YandexID, legacy.Login = p.ID, p.Login
-		legacy.DisplayName, legacy.Email = p.DisplayName, p.Email
+	return domain.User{}, domain.ErrNotFound
+}
+
+func (f *fakeUsers) Count(_ context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, u := range f.users {
+		if u.PasswordHash != "" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeUsers) TouchLogin(_ context.Context, id int64, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	u.LastLoginAt = now
+	f.users[id] = u
+	return nil
+}
+
+// CreateUser mirrors the sqlite claim rules: the first account takes the
+// passwordless legacy row (id 1), duplicates are rejected.
+func (f *fakeUsers) CreateUser(_ context.Context, login, passwordHash string, now time.Time) (domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.Login == login {
+			return domain.User{}, domain.ErrDuplicate
+		}
+	}
+	if legacy, ok := f.users[1]; ok && legacy.PasswordHash == "" {
+		legacy.Login, legacy.PasswordHash = login, passwordHash
 		legacy.LastLoginAt = now
 		f.users[1] = legacy
 		return legacy, nil
@@ -458,8 +479,8 @@ func (f *fakeUsers) UpsertOAuth(_ context.Context, p port.OAuthProfile, now time
 	id := f.nextID
 	f.nextID++
 	u := domain.User{
-		ID: id, YandexID: p.ID, Login: p.Login, DisplayName: p.DisplayName,
-		Email: p.Email, CreatedAt: now, LastLoginAt: now,
+		ID: id, Login: login, PasswordHash: passwordHash,
+		CreatedAt: now, LastLoginAt: now,
 	}
 	f.users[id] = u
 	return u, nil
@@ -511,25 +532,4 @@ func (f *fakeSessions) DeleteExpired(_ context.Context, now time.Time) error {
 		}
 	}
 	return nil
-}
-
-// fakeOAuth is a stub port.OAuthProvider for auth tests.
-type fakeOAuth struct {
-	profile     port.OAuthProfile
-	exchangeErr error
-}
-
-func (f *fakeOAuth) AuthURL(state, redirectURI string) string {
-	return "https://oauth.yandex.ru/authorize?state=" + state + "&redirect_uri=" + redirectURI
-}
-
-func (f *fakeOAuth) Exchange(_ context.Context, code, _ string) (string, error) {
-	if f.exchangeErr != nil {
-		return "", f.exchangeErr
-	}
-	return "token-" + code, nil
-}
-
-func (f *fakeOAuth) Profile(_ context.Context, _ string) (port.OAuthProfile, error) {
-	return f.profile, nil
 }

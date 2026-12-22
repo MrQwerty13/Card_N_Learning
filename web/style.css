@@ -66,6 +66,10 @@ body.anon nav { visibility: hidden; }
 .login-card .muted { margin-bottom: 18px; }
 .login-card .error-box { text-align: left; margin-bottom: 14px; }
 .login-btn { display: inline-block; margin-top: 6px; }
+.login-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
+.login-form h1, .login-form .btn { text-align: center; }
+.login-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 700; }
+.login-toggle { margin-top: 14px; font-size: 14px; }
 
 .app {
   max-width: 960px;
@@ -120,7 +124,7 @@ h2 { font-size: 16px; font-weight: 800; margin: 24px 0 12px; text-transform: upp
 .btn-sm { padding: 5px 11px; font-size: 11px; border-radius: 9px; border-bottom-width: 3px; }
 
 /* --- forms --- */
-input[type="text"], input[type="search"], input[type="number"], select, textarea {
+input[type="text"], input[type="password"], input[type="search"], input[type="number"], select, textarea {
   padding: 9px 12px;
   font-size: 14px;
   font-family: inherit;
@@ -511,7 +515,7 @@ table.table {
   .panel { padding: 14px; }
 
   /* iOS zooms any focused input below 16px */
-  input[type="text"], input[type="search"], input[type="number"], select, textarea {
+  input[type="text"], input[type="password"], input[type="search"], input[type="number"], select, textarea {
     font-size: 16px;
   }
 

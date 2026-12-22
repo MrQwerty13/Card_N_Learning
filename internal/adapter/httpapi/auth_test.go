@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MrQwerty13/Card_N_Learning/internal/port"
+	"github.com/MrQwerty13/Card_N_Learning/internal/adapter/translate"
 )
 
 func TestAuthRequired(t *testing.T) {
@@ -40,7 +40,7 @@ func TestAuthRequired(t *testing.T) {
 	}
 }
 
-func TestAuthMeAndLogout(t *testing.T) {
+func TestAuthRegisterLoginLogout(t *testing.T) {
 	env := newTestRouter(t)
 
 	// anonymous
@@ -52,12 +52,56 @@ func TestAuthMeAndLogout(t *testing.T) {
 		t.Errorf("anonymous me = %s", rec.Body)
 	}
 
-	// default session (created in newTestRouter)
+	// default session (registered in newTestRouter)
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	rec = env.serve(req, env.cookieValue)
 	body := rec.Body.String()
 	if !strings.Contains(body, `"logged_in":true`) || !strings.Contains(body, `"login":"tester"`) {
 		t.Errorf("logged me = %s", body)
+	}
+
+	// wrong password and unknown login are both 401
+	for _, tc := range []struct{ login, pass string }{
+		{"tester", "wrong-pass"},
+		{"nobody", "secret1"},
+	} {
+		rec := env.doWith("", http.MethodPost, "/api/auth/login", tc)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("login %s = %d %s, want 401", tc.login, rec.Code, rec.Body)
+		}
+		if !strings.Contains(rec.Body.String(), `"unauthorized"`) {
+			t.Errorf("login %s body = %s", tc.login, rec.Body)
+		}
+	}
+
+	// correct login issues a fresh session
+	rec = env.doWith("", http.MethodPost, "/api/auth/login",
+		map[string]string{"login": "TESTER", "password": "secret1"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", rec.Code, rec.Body)
+	}
+	var fresh string
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookie {
+			fresh = c.Value
+		}
+	}
+	if fresh == "" || fresh == env.cookieValue {
+		t.Fatalf("login cookie = %q, want a new token", fresh)
+	}
+
+	// duplicate registration is 409
+	rec = env.doWith("", http.MethodPost, "/api/auth/register",
+		map[string]string{"login": "tester", "password": "secret1"})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("duplicate register = %d %s, want 409", rec.Code, rec.Body)
+	}
+
+	// validation failures are 400
+	rec = env.doWith("", http.MethodPost, "/api/auth/register",
+		map[string]string{"login": "x", "password": "secret1"})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("short login = %d %s, want 400", rec.Code, rec.Body)
 	}
 
 	// logout → session gone
@@ -77,48 +121,44 @@ func TestAuthMeAndLogout(t *testing.T) {
 	}
 }
 
-func TestAuthStateMismatchRedirect(t *testing.T) {
-	env := newTestRouter(t)
+func TestRegistrationClosedAfterFirstAccount(t *testing.T) {
+	env := newTestRouterCfg(t, translate.ProviderFake, false)
 
-	// Begin to obtain a real state + cookie, then replay with a forged state.
-	rec := env.serveRaw(httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil))
-	var stateCK *http.Cookie
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == stateCookie {
-			stateCK = c
-		}
+	// newTestRouterCfg already registered the first account ("tester").
+	if rec := env.serveRaw(httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)); !strings.Contains(rec.Body.String(), `"can_register":false`) {
+		t.Errorf("me = %s, want can_register false", rec.Body)
 	}
-	if stateCK == nil {
-		t.Fatal("no state cookie")
+	rec := env.doWith("", http.MethodPost, "/api/auth/register",
+		map[string]string{"login": "intruder", "password": "secret1"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("register closed = %d %s, want 403", rec.Code, rec.Body)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/callback?code=x&state=forged", nil)
-	req.AddCookie(stateCK)
-	rec = env.serveRaw(req)
-	loc := rec.Header().Get("Location")
-	if rec.Code != http.StatusFound || !strings.Contains(loc, "/#/login?error=state") {
-		t.Fatalf("callback = %d %q, want redirect with error=state", rec.Code, loc)
+	if !strings.Contains(rec.Body.String(), `"forbidden"`) {
+		t.Errorf("body = %s", rec.Body)
 	}
-	// no session was issued
-	if rec := env.serveRaw(httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)); !strings.Contains(rec.Body.String(), `"logged_in":false`) {
-		t.Errorf("me = %s", rec.Body)
+	// login still works while registration is closed
+	rec = env.doWith("", http.MethodPost, "/api/auth/login",
+		map[string]string{"login": "tester", "password": "secret1"})
+	if rec.Code != http.StatusOK {
+		t.Errorf("login while closed = %d %s", rec.Code, rec.Body)
 	}
 }
 
-func TestAuthNotConfigured(t *testing.T) {
-	// Deps without Auth → login endpoints report the misconfiguration.
+func TestAuthMeWithoutService(t *testing.T) {
 	mux := New(Deps{})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("yandex = %d, want 503", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "not configured") {
-		t.Errorf("body = %s", rec.Body)
-	}
-	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/me", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"logged_in":false`) {
 		t.Errorf("me without auth service = %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"can_register":false`) {
+		t.Errorf("me without auth service = %s", rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		strings.NewReader(`{"login":"x","password":"secret1"}`)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("login without auth service = %d, want 503", rec.Code)
 	}
 }
 
@@ -131,8 +171,8 @@ func TestUserIsolation(t *testing.T) {
 	}
 	env.do(http.MethodPost, "/api/decks/1/cards", createCardReq{Word: "cat", Translation: "кот"})
 
-	// user B logs in from the same browser instance
-	cookieB := env.loginAs(port.OAuthProfile{ID: "yandex-other", Login: "other", DisplayName: "Другой"})
+	// user B registers from the same browser instance
+	cookieB := env.loginAs("other")
 	if cookieB == env.cookieValue {
 		t.Fatal("second login must issue a different session")
 	}
@@ -152,25 +192,40 @@ func TestUserIsolation(t *testing.T) {
 	}
 }
 
-func TestAuthRedirectBehindProxy(t *testing.T) {
-	env := newTestRouter(t)
+// TestSessionCookieSecureBehindProxy keeps the Secure flag decision on
+// forwarded proto (Probross terminates TLS in front of us).
+func TestSessionCookieSecureBehindProxy(t *testing.T) {
+	env := newTestRouterCfg(t, translate.ProviderFake, true)
 
-	// Probross-style tunnel: public HTTPS host arrives only in forwarded
-	// headers, and Proto may be a proxy chain ("https, http").
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		strings.NewReader(`{"login":"tester","password":"secret1"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-Proto", "https, http")
-	req.Header.Set("X-Forwarded-Host", "demo.probross.ru")
 	rec := env.serveRaw(req)
-	loc := rec.Header().Get("Location")
-	const want = "redirect_uri=https%3A%2F%2Fdemo.probross.ru%2Fapi%2Fauth%2Fcallback"
-	if !strings.Contains(loc, want) {
-		t.Errorf("Location = %q, want %q inside", loc, want)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", rec.Code, rec.Body)
+	}
+	found := false
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookie {
+			found = true
+			if !c.Secure {
+				t.Error("cookie behind https proxy must be Secure")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no session cookie")
 	}
 
-	// A direct request keeps the plain-http callback on its own Host.
-	req = httptest.NewRequest(http.MethodGet, "/api/auth/yandex", nil)
+	// direct plain-http login must not set Secure
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		strings.NewReader(`{"login":"tester","password":"secret1"}`))
+	req.Header.Set("Content-Type", "application/json")
 	rec = env.serveRaw(req)
-	if loc = rec.Header().Get("Location"); !strings.Contains(loc, "redirect_uri=http%3A%2F%2Fexample.com%2Fapi%2Fauth%2Fcallback") {
-		t.Errorf("direct Location = %q", loc)
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookie && c.Secure {
+			t.Error("cookie over plain http must not be Secure")
+		}
 	}
 }
