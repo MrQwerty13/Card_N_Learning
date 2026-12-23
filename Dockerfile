@@ -9,19 +9,28 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cards ./cmd/app
 
 FROM alpine:3.22
 # tzdata — локальные даты в статистике (time.Local); ca-certificates —
-# HTTPS переводчика, Яндекс OAuth и туннеля; curl — только для скачивания
+# HTTPS переводчика и туннеля; curl — только для скачивания
 # CLI Probross на этапе сборки
 RUN apk add --no-cache ca-certificates tzdata curl \
     && adduser -D -H -u 10001 app
 
 # CLI Probross — туннель наружу работает внутри контейнера,
-# а не в SSH-сессии (https://probross.ru/docs.html#cli-install)
-ARG TARGETARCH=amd64
-RUN curl -fsSL "https://probross.ru/cli/linux/${TARGETARCH}/probross" \
-        -o /usr/local/bin/probross \
-    && chmod +x /usr/local/bin/probross \
-    && apk del curl \
-    && probross --help > /dev/null
+# а не в SSH-сессии (https://probross.ru/docs.html#cli-install).
+# Архитектуру берём из uname -m внутри контейнера: она всегда совпадает
+# с тем, под чем реально исполняются RUN-шаги, в отличие от ARG TARGETARCH,
+# чей дефолт (amd64) перебивал автоматическое значение BuildKit на arm64
+# и клал в образ бинарь не той архитектуры (ENOEXEC на --help).
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64)  arch=amd64 ;; \
+        aarch64) arch=arm64 ;; \
+        *)       arch="$(uname -m)" ;; \
+    esac; \
+    curl -fsSL "https://probross.ru/cli/linux/${arch}/probross" \
+        -o /usr/local/bin/probross; \
+    chmod +x /usr/local/bin/probross; \
+    apk del curl; \
+    probross --help > /dev/null
 
 ENV HOST=0.0.0.0 \
     PORT=3000 \
